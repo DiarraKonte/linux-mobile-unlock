@@ -2,7 +2,7 @@
 
 Déverrouiller une session Linux depuis un smartphone après une authentification biométrique et une vérification cryptographique locale.
 
-> **Statut : jalon 1 (démonstrateur local) implémenté.** Le dépôt contient un workspace Rust qui vérifie une signature P-256 locale et produit une autorisation de test. Aucune session n'est encore déverrouillée : l'application iPhone (jalon 2) et l'intégration PAM/Hyprlock (jalon 3) restent à faire.
+> **Statut : jalon 2 (LAN TLS et application iPhone) en cours de validation.** Le workspace Rust, le mode LAN TLS et l'application Flutter/Secure Enclave sont dans le dépôt. La compilation iOS est préparée sur un runner macOS ; l'installation SideStore et l'essai sur un iPhone 15 restent à faire. Aucune session n'est encore déverrouillée : l'intégration PAM/Hyprlock est le jalon 3.
 
 ## Objectif
 
@@ -28,11 +28,11 @@ Android fait partie de la vision du produit, mais la première validation cible 
 
 ## État d'implémentation
 
-- **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés, dont quatre tests de bout en bout avec les vrais binaires ; aucun accès PAM ni Hyprlock.
-- **Jalon 2 — à faire** : application Flutter, clé Secure Enclave protégée par biométrie, TLS et identité du PC sur le LAN.
+- **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés lors de sa validation ; aucun accès PAM ni Hyprlock.
+- **Jalon 2 — code écrit, essai iPhone à faire** : mode LAN TLS explicite, certificat auto-signé épinglé par SHA-256, application Flutter, clé Secure Enclave protégée par Face ID, validation du transcript avant signature, vecteurs Rust/Swift/Dart et workflow macOS. 40 tests Rust et 5 tests Flutter sur Linux ; compilation iOS et installation SideStore non exécutées localement.
 - **Jalon 3 — à faire** : module PAM lié à l'utilisateur et à l'instance de verrouillage, tests en VM.
 
-Le démonstrateur écoute uniquement sur loopback et produit une **autorisation de test** : elle ne déverrouille rien. Commandes de reproduction, format exact des octets signés et limites dans [docs/002-protocole-jalon-1.md](docs/002-protocole-jalon-1.md).
+Le mode par défaut reste **loopback HTTP**. Un mode LAN explicite (`LMU_LAN=1`) impose TLS et une empreinte épinglée, sans repli HTTP. L'autorisation produite reste une **autorisation de test** : elle ne déverrouille rien. Commandes et limites dans [docs/003-jalon-2-iphone-tls.md](docs/003-jalon-2-iphone-tls.md).
 
 ## Principes de sécurité
 
@@ -61,12 +61,13 @@ Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin
 
 - [Audit de faisabilité — déverrouillage de Hyprlock par preuve cryptographique](docs/001-audit-faisabilite-hyprlock.md) : état vérifié de l'intégration PAM/Hyprlock, points d'intégration et privilèges, risques, architecture recommandée et plan de validation sans modifier la configuration PAM principale.
 - [Jalon 1 — protocole d'authentification locale](docs/002-protocole-jalon-1.md) : format binaire signé, API, administration locale, commandes de démonstration et résultats des tests.
+- [Jalon 2 — iPhone, Secure Enclave et LAN TLS](docs/003-jalon-2-iphone-tls.md) : épinglage du certificat, commandes TLS, application Flutter, politique biométrique, vecteurs communs, workflow iOS et procédure SideStore.
 
 ## Prochaines étapes
 
-1. Étudier les solutions existantes et vérifier les contraintes réelles de PAM, Hyprlock, iOS et SideStore.
-2. Écrire le modèle de menaces et décider du protocole d'association et d'authentification.
-3. Valider chaque hypothèse risquée avec un essai isolé, sans toucher à la configuration PAM de la machine principale.
-4. Construire progressivement le service, l'application mobile et les tests d'intégration.
+1. Faire compiler l'application iOS par le workflow macOS et vérifier les vecteurs Swift.
+2. Installer l'application sur l'iPhone 15 avec SideStore et exécuter le parcours Face ID sur un PC du LAN.
+3. Corriger les écarts observés sur l'appareil, puis figer le modèle de menaces du jalon 2.
+4. Concevoir le module PAM du jalon 3 dans une VM isolée, sans toucher à la configuration PAM principale.
 
 Les contributions, instructions d'installation et procédures de publication seront ajoutées lorsque ces décisions seront validées. Pour le moment, ce README décrit la cible et l'état du projet ; il ne constitue pas un guide d'installation.

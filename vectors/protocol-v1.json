@@ -1,0 +1,14 @@
+{
+  "description": "Vecteur public jalon 2. Clé de test uniquement, non utilisée par l'application.",
+  "device_id": "dev_c8f193e678e762f9",
+  "expires_at": 1700000030,
+  "host_id_hex": "11111111111111111111111111111111",
+  "issued_at": 1700000000,
+  "nonce_hex": "abababababababababababababababababababababababababababababababab",
+  "protocol_version": 1,
+  "public_key_b64": "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
+  "purpose": 1,
+  "signature_b64": "MEQCIAzYUOgr-cxvlWMBRWagYr6Yk5tWx8aCOT0lZRD-Z3bNAiB1B5Z_m9eNy24eGdTlsPtLY7Jvrg0e4BKaV4N2m2tyxw",
+  "target": "demo-lock-1",
+  "transcript_hex": "4c4d550000010111111111111111111111111111111111146465765f633866313933653637386537363266390b64656d6f2d6c6f636b2d31abababababababababababababababababababababababababababababababab000000006553f100000000006553f11e"
+}

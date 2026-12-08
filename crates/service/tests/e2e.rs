@@ -369,6 +369,145 @@ fn two_concurrent_tcp_verifications_produce_one_authorization() {
 }
 
 #[test]
+fn lan_tls_mode_accepts_only_the_pinned_certificate() {
+    let _guard = E2E_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("state");
+    let runtime = directory.path().join("run");
+    let port = free_port();
+    let cli = Sandbox::cli_path();
+
+    let run_cli = |args: &[&str], url: &str, fingerprint: &str| {
+        Command::new(&cli)
+            .args(args)
+            .env("LMU_STATE_DIR", &state)
+            .env("LMU_RUNTIME_DIR", &runtime)
+            .env("LMU_SERVICE_URL", url)
+            .env("LMU_TLS_FINGERPRINT", fingerprint)
+            .output()
+            .unwrap()
+    };
+
+    let init = run_cli(&["tls-init"], "https://127.0.0.1:1", "");
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let shown = run_cli(&["tls-show"], "https://127.0.0.1:1", "");
+    assert!(shown.status.success());
+    let fingerprint = String::from_utf8_lossy(&shown.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("  empreinte  : "))
+        .expect("empreinte affichée")
+        .to_owned();
+    assert_eq!(fingerprint.len(), 95, "32 octets en hexadécimal séparés");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lmu-service"))
+        .env("LMU_STATE_DIR", &state)
+        .env("LMU_RUNTIME_DIR", &runtime)
+        .env("LMU_BIND", format!("127.0.0.1:{port}"))
+        .env("LMU_LAN", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let url = format!("https://127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        let probe = run_cli(&["tls-probe"], &url, &fingerprint);
+        if probe.status.success() && runtime.join("admin.sock").exists() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("service TLS non prêt sur {url}");
+    }
+
+    let wrong = format!("{}00", "00:".repeat(31));
+    let wrong = run_cli(&["tls-probe"], &url, &wrong);
+    assert!(
+        !wrong.status.success(),
+        "une mauvaise empreinte doit échouer"
+    );
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("empreinte"),
+        "stderr: {}",
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+
+    assert!(run_cli(&["keygen", "phone-test"], &url, &fingerprint)
+        .status
+        .success());
+    assert!(run_cli(&["enroll", "phone-test"], &url, &fingerprint)
+        .status
+        .success());
+    let challenge = directory.path().join("challenge.json");
+    let issued = run_cli(
+        &[
+            "challenge",
+            "phone-test",
+            "demo-lock-1",
+            "--out",
+            challenge.to_str().unwrap(),
+        ],
+        &url,
+        &fingerprint,
+    );
+    assert!(
+        issued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&issued.stderr)
+    );
+    let accepted = run_cli(
+        &[
+            "respond",
+            "phone-test",
+            "--challenge",
+            challenge.to_str().unwrap(),
+        ],
+        &url,
+        &fingerprint,
+    );
+    assert!(
+        accepted.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&accepted.stdout),
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert!(String::from_utf8_lossy(&accepted.stdout).contains("AUTORISATION DE TEST"));
+
+    let phone_key = generate_signing_key();
+    let public_key = verifying_key_to_b64(&VerifyingKey::from(&phone_key));
+    let enrolled = run_cli(
+        &[
+            "enroll-public-key",
+            "--public-key",
+            &public_key,
+            "--label",
+            "iphone-test",
+        ],
+        &url,
+        &fingerprint,
+    );
+    assert!(
+        enrolled.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&enrolled.stdout),
+        String::from_utf8_lossy(&enrolled.stderr)
+    );
+    assert!(String::from_utf8_lossy(&enrolled.stdout).contains("Aucune clé privée"));
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn admin_api_over_tcp_is_absent() {
     let _guard = E2E_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let sandbox = Sandbox::start();

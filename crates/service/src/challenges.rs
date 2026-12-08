@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use crate::ServiceError;
 
@@ -8,8 +8,9 @@ pub struct PendingChallenge {
     pub transcript: Vec<u8>,
     pub device_id: String,
     pub target: String,
-    /// Expiration en secondes Unix ; valable strictement avant cette valeur.
-    pub expires_at: u64,
+    /// Échéance monotone côté service. Un recul de l'horloge système ne la
+    /// prolonge pas. Les dates Unix du transcript restent dans ses octets.
+    pub deadline: Instant,
 }
 
 pub enum TakeResult {
@@ -39,7 +40,7 @@ impl ChallengeStore {
         &mut self,
         challenge_id: String,
         challenge: PendingChallenge,
-        now: u64,
+        now: Instant,
     ) -> Result<(), ServiceError> {
         self.prune(now);
         if self.pending.len() >= self.max_total {
@@ -59,22 +60,22 @@ impl ChallengeStore {
 
     /// Retire le challenge avant toute vérification. C'est ce `remove` sous
     /// verrou qui garantit qu'une seule réponse concurrente peut réussir.
-    pub fn take(&mut self, challenge_id: &str, now: u64) -> TakeResult {
+    pub fn take(&mut self, challenge_id: &str, now: Instant) -> TakeResult {
         let Some(challenge) = self.pending.remove(challenge_id) else {
             return TakeResult::Missing;
         };
-        if now >= challenge.expires_at {
+        if now >= challenge.deadline {
             TakeResult::Expired
         } else {
             TakeResult::Found(challenge)
         }
     }
 
-    fn prune(&mut self, now: u64) {
+    fn prune(&mut self, now: Instant) {
         let expired: Vec<String> = self
             .pending
             .iter()
-            .filter(|(_, challenge)| now >= challenge.expires_at)
+            .filter(|(_, challenge)| now >= challenge.deadline)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {

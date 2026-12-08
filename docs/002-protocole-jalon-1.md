@@ -2,7 +2,7 @@
 
 **Date** : 8 décembre 2026
 **Branche** : `feat/jalon-1-auth-crypto`
-**Statut** : implémenté, testé et exécuté sur Arch Linux. Aucun accès PAM, aucun `sudo`, aucun signal envoyé à Hyprlock.
+**Statut** : implémenté, testé et exécuté sur Arch Linux. Aucun accès PAM, aucun `sudo`, aucun signal envoyé à Hyprlock. Le jalon 2 étend ce socle avec un mode LAN TLS optionnel ; le mode loopback décrit ici reste le défaut. Voir `docs/003-jalon-2-iphone-tls.md`.
 
 Ce document décrit **ce qui est réellement implémenté**. Les comportements non testés sont signalés comme tels.
 
@@ -18,7 +18,7 @@ Le jalon 1 prouve la chaîne cryptographique complète entre un client de test e
 6. afficher une autorisation **de test** acceptée ou refusée ;
 7. révoquer l'appareil et constater le refus, y compris pour un challenge déjà émis.
 
-**Hors périmètre, volontairement** : application iOS, TLS/LAN, QR code, mDNS, PAM, Hyprlock, `sudo`, LUKS. L'autorisation produite ici est une simple décision journalisée : elle ne déverrouille rien.
+**Hors périmètre du jalon 1** : application iOS, TLS/LAN, QR code, mDNS, PAM, Hyprlock, `sudo`, LUKS. Le jalon 2 ajoute le LAN TLS et l'application iOS dans `docs/003` ; l'autorisation produite reste une simple décision journalisée : elle ne déverrouille rien.
 
 ## 2. Composants
 
@@ -307,7 +307,7 @@ Tests de protocole : vecteur d'encodage, refus magic/version/purpose/troncature/
 
 ## 11. Non vérifié et limites assumées
 
-- **Aucun test sur iPhone** : le jalon 2 n'est pas commencé. Aucune compilation iOS n'a été prétendue testée.
+- **Aucun test sur iPhone** : le jalon 2 fournit le code et le workflow iOS, mais aucune compilation ni installation sur appareil n'a été prétendue testée.
 - **Aucune intégration PAM/Hyprlock** : l'autorisation est une décision de test. Aucun déverrouillage réel, aucun signal.
 - **HTTP en clair sur loopback** : suffisant ici, interdit en LAN. Le jalon 2 exigera TLS et vérification de l'identité du PC.
 - **`host_id` non attesté** : simple identité d'installation, pas une preuve matérielle.

@@ -87,7 +87,7 @@ pub fn create_identity(
     Ok((identity, path))
 }
 
-fn ensure_private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if !metadata.file_type().is_dir() {
@@ -110,7 +110,7 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
     }
 }
 
-fn write_key_file(path: &Path, bytes: &[u8], force: bool) -> Result<(), String> {
+pub(crate) fn write_key_file(path: &Path, bytes: &[u8], force: bool) -> Result<(), String> {
     if force {
         // Écriture dans un fichier temporaire puis `rename` : l'ancienne clé
         // reste intacte si l'écriture échoue.

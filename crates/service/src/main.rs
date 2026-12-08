@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use lmu_service::{admin, api, app::AppState, config::Config};
 use tokio::net::TcpListener;
@@ -29,29 +29,57 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| lock_error("runtime_dir", error))?;
     let state = Arc::new(AppState::load(&config)?);
     let admin_socket = config.admin_socket_path();
-    let listener = TcpListener::bind(config.bind).await?;
-    let local_addr = listener.local_addr()?;
-
-    info!(
-        bind = %local_addr,
-        state_dir = %config.state_dir.display(),
-        host_id = %state.host_id_hex(),
-        "service prêt — loopback uniquement, autorisation de TEST seulement"
-    );
 
     let admin_state = Arc::clone(&state);
     let http_state = Arc::clone(&state);
     let app = api::router(http_state);
 
-    tokio::select! {
-        result = admin::serve(admin_state, admin_socket) => {
-            if let Err(error) = result {
-                error!(error = %error, "socket d'administration arrêté");
-                return Err(error.into());
+    if config.lan {
+        // Mode LAN : TLS obligatoire, aucune branche HTTP en repli.
+        let tls =
+            axum_server::tls_rustls::RustlsConfig::from_pem_file(&config.tls_cert, &config.tls_key)
+                .await?;
+        info!(
+            bind = %config.bind,
+            state_dir = %config.state_dir.display(),
+            host_id = %state.host_id_hex(),
+            "service prêt — LAN TLS uniquement, autorisation de TEST seulement"
+        );
+        tokio::select! {
+            result = admin::serve(admin_state, admin_socket) => {
+                if let Err(error) = result {
+                    error!(error = %error, "socket d'administration arrêté");
+                    return Err(error.into());
+                }
+            }
+            result = axum_server::bind_rustls(config.bind, tls)
+                // Une connexion qui n'envoie pas sa première requête ne doit
+                // pas rester ouverte indéfiniment (défense slowloris).
+                .first_request_timeout(Some(Duration::from_secs(10)))
+                .serve(app.into_make_service()) =>
+            {
+                result?;
             }
         }
-        result = axum::serve(listener, app) => {
-            result?;
+    } else {
+        let listener = TcpListener::bind(config.bind).await?;
+        let local_addr = listener.local_addr()?;
+        info!(
+            bind = %local_addr,
+            state_dir = %config.state_dir.display(),
+            host_id = %state.host_id_hex(),
+            "service prêt — loopback uniquement, autorisation de TEST seulement"
+        );
+        tokio::select! {
+            result = admin::serve(admin_state, admin_socket) => {
+                if let Err(error) = result {
+                    error!(error = %error, "socket d'administration arrêté");
+                    return Err(error.into());
+                }
+            }
+            result = axum::serve(listener, app) => {
+                result?;
+            }
         }
     }
     Ok(())

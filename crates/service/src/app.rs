@@ -1,4 +1,9 @@
-use std::{fs, io, path::Path, sync::Mutex, time::Duration};
+use std::{
+    fs, io,
+    path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use lmu_protocol::{
     b64_encode, hex_decode, hex_encode, public_key_b64_to_verifying_key, random_bytes,
@@ -116,6 +121,8 @@ impl AppState {
 
         let issued_at = now_secs();
         let expires_at = issued_at + self.challenge_ttl.as_secs();
+        let monotonic_now = Instant::now();
+        let deadline = monotonic_now + self.challenge_ttl;
         let nonce = random_nonce();
         let transcript = Transcript::new(
             self.host_id,
@@ -136,9 +143,9 @@ impl AppState {
                 transcript: transcript.clone(),
                 device_id: device_id.to_owned(),
                 target: target.to_owned(),
-                expires_at,
+                deadline,
             },
-            issued_at,
+            monotonic_now,
         )?;
 
         info!(
@@ -176,7 +183,7 @@ impl AppState {
             .challenges
             .lock()
             .map_err(|_| ServiceError::Internal)?
-            .take(challenge_id, now_secs());
+            .take(challenge_id, Instant::now());
         let challenge = match taken {
             TakeResult::Found(challenge) => challenge,
             TakeResult::Expired => return Err(ServiceError::ChallengeExpired),

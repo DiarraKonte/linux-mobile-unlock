@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -9,23 +9,37 @@ use axum::{
 };
 use lmu_protocol::{
     b64_encode,
-    wire::{ChallengeRequest, ChallengeResponse, VerificationResponse, VerifyRequest},
+    wire::{
+        ChallengeRequest, ChallengeResponse, IdentityResponse, VerificationResponse, VerifyRequest,
+    },
     PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use serde_json::json;
+use tower::limit::ConcurrencyLimitLayer;
+use tower_http::timeout::TimeoutLayer;
 
 use crate::{AppState, ServiceError};
 
 /// Toute requête au-delà de cette taille est refusée par Axum (413).
 pub const MAX_BODY_BYTES: usize = 8 * 1024;
+/// Borne globale de requêtes simultanées, y compris en mode LAN.
+pub const MAX_CONCURRENT_REQUESTS: usize = 64;
+/// Une requête lente ne doit pas monopoliser une connexion TLS.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        .route("/v1/identity", get(identity))
         .route("/v1/challenges", post(create_challenge))
         .route("/v1/verifications", post(verify))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(ConcurrencyLimitLayer::new(MAX_CONCURRENT_REQUESTS))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
         .with_state(state)
 }
 
@@ -40,7 +54,15 @@ async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         ok: true,
         service: "linux-mobile-unlock",
-        stage: "jalon-1",
+        stage: "jalon-2",
+    })
+}
+
+async fn identity(State(state): State<Arc<AppState>>) -> Json<IdentityResponse> {
+    Json(IdentityResponse {
+        protocol_version: PROTOCOL_VERSION,
+        host_id: state.host_id_hex(),
+        stage: "jalon-2".to_owned(),
     })
 }
 

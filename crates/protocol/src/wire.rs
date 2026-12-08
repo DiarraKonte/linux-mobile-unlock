@@ -6,6 +6,13 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IdentityResponse {
+    pub protocol_version: u16,
+    pub host_id: String,
+    pub stage: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChallengeRequest {
     pub device_id: String,

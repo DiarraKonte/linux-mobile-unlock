@@ -37,6 +37,9 @@ impl Harness {
             state_dir: directory.path().join("state"),
             runtime_dir: directory.path().join("run"),
             bind: "127.0.0.1:0".parse().unwrap(),
+            lan: false,
+            tls_cert: directory.path().join("tls/server.crt"),
+            tls_key: directory.path().join("tls/server.key"),
             challenge_ttl: ttl,
             max_pending_challenges: max_total,
             max_pending_per_device: max_per_device,
@@ -366,6 +369,9 @@ async fn local_admin_socket_enrolls_and_revokes() {
         state_dir: directory.path().join("state"),
         runtime_dir: directory.path().join("run"),
         bind: "127.0.0.1:0".parse().unwrap(),
+        lan: false,
+        tls_cert: directory.path().join("tls/server.crt"),
+        tls_key: directory.path().join("tls/server.key"),
         challenge_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
@@ -473,6 +479,9 @@ fn non_loopback_bind_is_rejected() {
         state_dir: PathBuf::from("/tmp/inutil"),
         runtime_dir: PathBuf::from("/tmp/inutil"),
         bind: "0.0.0.0:7878".parse().unwrap(),
+        lan: false,
+        tls_cert: PathBuf::from("/tmp/inutil/server.crt"),
+        tls_key: PathBuf::from("/tmp/inutil/server.key"),
         challenge_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
@@ -492,6 +501,38 @@ fn non_loopback_bind_is_rejected() {
     assert!(loopback.validate().is_ok());
 }
 
+#[test]
+fn lan_mode_requires_tls_and_a_specific_address() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config {
+        state_dir: directory.path().join("state"),
+        runtime_dir: directory.path().join("run"),
+        bind: "0.0.0.0:7878".parse().unwrap(),
+        lan: true,
+        tls_cert: directory.path().join("state/tls/server.crt"),
+        tls_key: directory.path().join("state/tls/server.key"),
+        challenge_ttl: Duration::from_secs(30),
+        max_pending_challenges: 8,
+        max_pending_per_device: 4,
+    };
+    assert!(config.validate().is_err(), "0.0.0.0 interdit en LAN");
+
+    let mut loopback = config.clone();
+    loopback.bind = "127.0.0.1:7878".parse().unwrap();
+    assert!(loopback.validate().is_err(), "TLS manquant");
+
+    fs::create_dir_all(loopback.tls_cert.parent().unwrap()).unwrap();
+    fs::write(&loopback.tls_cert, b"cert").unwrap();
+    fs::write(&loopback.tls_key, b"key").unwrap();
+    fs::set_permissions(&loopback.tls_key, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        loopback.validate().is_err(),
+        "clé TLS lisible par les autres"
+    );
+    fs::set_permissions(&loopback.tls_key, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(loopback.validate().is_ok());
+}
+
 #[tokio::test]
 async fn registry_reloads_from_disk_with_the_same_identity() {
     let directory = tempfile::tempdir().unwrap();
@@ -499,6 +540,9 @@ async fn registry_reloads_from_disk_with_the_same_identity() {
         state_dir: directory.path().join("state"),
         runtime_dir: directory.path().join("run"),
         bind: "127.0.0.1:0".parse().unwrap(),
+        lan: false,
+        tls_cert: directory.path().join("tls/server.crt"),
+        tls_key: directory.path().join("tls/server.key"),
         challenge_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,

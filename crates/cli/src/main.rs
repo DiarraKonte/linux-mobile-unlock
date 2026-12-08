@@ -1,19 +1,21 @@
 mod api;
 mod identity;
+mod tls;
 
 use std::{
     env, fs,
-    path::PathBuf,
+    net::SocketAddr,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
 use lmu_protocol::{
-    b64_decode, sign_transcript, signature_to_b64,
+    b64_decode, b64_encode, sign_transcript, signature_to_b64,
     wire::{
         AdminRequest, AdminResponse, ChallengeRequest, ChallengeResponse, DeviceInfo,
-        VerificationResponse, VerifyRequest,
+        IdentityResponse, VerificationResponse, VerifyRequest,
     },
     Transcript,
 };
@@ -40,6 +42,10 @@ struct Cli {
         default_value = api::DEFAULT_SERVICE_URL
     )]
     service: String,
+
+    /// Empreinte SHA-256 du certificat TLS, indispensable en HTTPS.
+    #[arg(long, global = true, env = "LMU_TLS_FINGERPRINT", value_name = "HEX")]
+    tls_fingerprint: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -80,6 +86,25 @@ enum Command {
         name: String,
         #[arg(long, default_value = "challenge.json")]
         challenge: PathBuf,
+        /// Cible explicitement attendue (recommandé ; vérifiée avant signature)
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Génère et conserve l'identité TLS du PC (certificat auto-signé P-256)
+    TlsInit {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Affiche le certificat, son empreinte SHA-256 et les adresses locales
+    TlsShow,
+    /// Teste la connexion HTTPS épinglée et lit l'identité du service
+    TlsProbe,
+    /// Enregistre la clé publique d'un téléphone, sans clé privée
+    EnrollPublicKey {
+        #[arg(long)]
+        public_key: String,
+        #[arg(long)]
+        label: Option<String>,
     },
 }
 
@@ -105,6 +130,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         state_dir,
         runtime_dir,
         service,
+        tls_fingerprint,
         command,
     } = cli;
     let state_dir = state_dir.unwrap_or_else(default_state_dir);
@@ -250,8 +276,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 device_id: identity.device_id.clone(),
                 target: target.clone(),
             };
-            let document: ChallengeResponse = api::post_json(&service, "/v1/challenges", &request)
-                .map_err(|error| CliError::Error(error.to_string()))?;
+            let document: ChallengeResponse = api::post_json(
+                &service,
+                "/v1/challenges",
+                &request,
+                tls_fingerprint.as_deref(),
+            )
+            .map_err(|error| CliError::Error(error.to_string()))?;
             let transcript = b64_decode(&document.transcript_b64)
                 .map_err(|error| CliError::Error(format!("transcript invalide : {error}")))?;
             let parsed = Transcript::decode(&transcript)
@@ -292,14 +323,19 @@ fn run(cli: Cli) -> Result<(), CliError> {
             );
             println!();
             println!(
-                "À lancer dans l'autre terminal : lmu-cli respond {} --challenge {}",
+                "À lancer dans l'autre terminal : lmu-cli respond {} --challenge {} --target {}",
                 identity.name,
-                out.display()
+                out.display(),
+                document.target
             );
             Ok(())
         }
 
-        Command::Respond { name, challenge } => {
+        Command::Respond {
+            name,
+            challenge,
+            target,
+        } => {
             let identity = load_identity(&state_dir, &name).map_err(CliError::Error)?;
             let raw = fs::read(&challenge).map_err(|error| {
                 CliError::Error(format!("lecture {} : {error}", challenge.display()))
@@ -310,6 +346,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 .map_err(|error| CliError::Error(format!("transcript invalide : {error}")))?;
             let parsed = Transcript::decode(&transcript)
                 .map_err(|error| CliError::Error(format!("transcript illisible : {error}")))?;
+            validate_challenge_document(
+                &document,
+                &parsed,
+                &state_dir,
+                &identity.device_id,
+                target.as_deref(),
+            )?;
 
             println!("Signature du challenge");
             println!("  challenge   : {}", document.challenge_id);
@@ -322,13 +365,6 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 parsed.device_id, parsed.target
             );
             println!("  expiration  : {}", parsed.expires_at);
-            if parsed.device_id != identity.device_id {
-                eprintln!(
-                    "attention : ce challenge vise {} mais la clé utilisée est {}",
-                    parsed.device_id, identity.device_id
-                );
-            }
-
             let signature = sign_transcript(&identity.signing_key, &transcript);
             let signature_b64 = signature_to_b64(&signature);
             let der_len = b64_decode(&signature_b64).map(|der| der.len()).unwrap_or(0);
@@ -345,6 +381,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     challenge_id: document.challenge_id.clone(),
                     signature: signature_b64.clone(),
                 },
+                tls_fingerprint.as_deref(),
             );
             match result {
                 Ok(authorization) => {
@@ -377,7 +414,178 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 }
             }
         }
+
+        Command::TlsInit { force } => {
+            let identity = tls::init_identity(&state_dir, force).map_err(CliError::Error)?;
+            println!("Identité TLS du PC");
+            println!("  certificat : {}", identity.cert_path.display());
+            println!("  clé privée : {} (0600)", identity.key_path.display());
+            println!("  empreinte  : {}", identity.fingerprint);
+            println!("  algorithme : {}", tls::FINGERPRINT_ALGORITHM);
+            println!();
+            println!("Transférer l'empreinte par un canal sûr, puis la saisir sur l'iPhone.");
+            println!(
+                "Lancer le LAN : LMU_LAN=1 LMU_BIND=<adresse-ip>:{} lmu-service",
+                configured_port()
+            );
+            println!("Un renouvellement du certificat exige une nouvelle confirmation.");
+            Ok(())
+        }
+
+        Command::TlsShow => {
+            let identity = tls::load_identity(&state_dir).map_err(CliError::Error)?;
+            println!("Identité TLS du PC");
+            println!("  certificat : {}", identity.cert_path.display());
+            println!("  empreinte  : {}", identity.fingerprint);
+            println!("  algorithme : {}", tls::FINGERPRINT_ALGORITHM);
+            let host_id = fs::read_to_string(state_dir.join("host_id"))
+                .ok()
+                .map(|value| value.trim().to_owned());
+            println!(
+                "  host_id    : {}",
+                host_id
+                    .as_deref()
+                    .unwrap_or("(démarrer le service une fois)")
+            );
+            for ip in tls::local_ips() {
+                println!("  adresse    : {}", SocketAddr::new(ip, configured_port()));
+            }
+            println!(
+                "  test       : LMU_TLS_FINGERPRINT={} \\",
+                identity.fingerprint
+            );
+            println!(
+                "               lmu-cli --service https://<ip>:{} tls-probe",
+                configured_port()
+            );
+            Ok(())
+        }
+
+        Command::TlsProbe => {
+            if !service.starts_with("https://") {
+                return Err(CliError::Error(
+                    "tls-probe exige une URL https (aucun repli HTTP)".to_owned(),
+                ));
+            }
+            let identity: IdentityResponse =
+                api::get_json(&service, "/v1/identity", tls_fingerprint.as_deref())
+                    .map_err(|error| CliError::Error(error.to_string()))?;
+            println!("Connexion TLS épinglée réussie");
+            println!("  service     : {}", service);
+            println!("  protocole   : v{}", identity.protocol_version);
+            println!("  PC          : {}", identity.host_id);
+            println!("  étape       : {}", identity.stage);
+            println!("  certificat  : empreinte vérifiée avant la requête");
+            Ok(())
+        }
+
+        Command::EnrollPublicKey { public_key, label } => {
+            let reply = api::admin_call(&runtime_dir, &AdminRequest::Enroll { public_key, label })
+                .map_err(CliError::Error)?;
+            let device = device_from(reply)?;
+            println!("Clé publique du téléphone enregistrée (commande locale)");
+            println!("  appareil   : {}", device.device_id);
+            println!("  empreinte  : {}", device.fingerprint);
+            println!("  libellé    : {}", device.label.as_deref().unwrap_or("-"));
+            println!();
+            println!("Aucune clé privée n'a été demandée ni transmise.");
+            Ok(())
+        }
     }
+}
+
+fn configured_port() -> u16 {
+    env::var("LMU_BIND")
+        .ok()
+        .and_then(|value| value.parse::<SocketAddr>().ok())
+        .map(|address| address.port())
+        .unwrap_or(7878)
+}
+
+/// Refuse une incohérence avant même de produire une signature. Le service
+/// refera ses propres contrôles, mais la CLI ne doit pas signer un fichier
+/// challenge modifié ou destiné à un autre PC/appareil.
+fn validate_challenge_document(
+    document: &ChallengeResponse,
+    parsed: &Transcript,
+    state_dir: &Path,
+    identity_device: &str,
+    expected_target: Option<&str>,
+) -> Result<(), CliError> {
+    let expected_host = fs::read_to_string(state_dir.join("host_id"))
+        .map_err(|error| {
+            CliError::Error(format!(
+                "host_id local introuvable (démarrer le service une fois) : {error}"
+            ))
+        })?
+        .trim()
+        .to_ascii_lowercase();
+    let challenge_host = document.host_id.replace(':', "").to_ascii_lowercase();
+    let transcript_host = lmu_protocol::hex_encode(&parsed.host_id);
+    if document.protocol_version != parsed.version {
+        return Err(CliError::Error("version JSON incohérente".to_owned()));
+    }
+    if document.purpose != "unlock" || parsed.purpose != lmu_protocol::Purpose::Unlock {
+        return Err(CliError::Error("opération différente de unlock".to_owned()));
+    }
+    if document.signature_algorithm != "ECDSA_P256_SHA256_DER" {
+        return Err(CliError::Error(
+            "algorithme de signature inattendu".to_owned(),
+        ));
+    }
+    if document.device_id != parsed.device_id || parsed.device_id != identity_device {
+        return Err(CliError::Error(
+            "challenge destiné à un autre appareil que la clé locale".to_owned(),
+        ));
+    }
+    if document.target != parsed.target {
+        return Err(CliError::Error(
+            "cible JSON différente du transcript".to_owned(),
+        ));
+    }
+    if let Some(target) = expected_target {
+        if parsed.target != target {
+            return Err(CliError::Error(format!(
+                "cible du challenge « {} » différente de la cible demandée « {target} »",
+                parsed.target
+            )));
+        }
+    }
+    if challenge_host != expected_host || transcript_host != expected_host {
+        return Err(CliError::Error(
+            "challenge destiné à un autre PC que celui de ce state_dir".to_owned(),
+        ));
+    }
+    if document.issued_at != parsed.issued_at || document.expires_at != parsed.expires_at {
+        return Err(CliError::Error(
+            "dates JSON différentes du transcript".to_owned(),
+        ));
+    }
+    if parsed.issued_at == 0 || parsed.expires_at <= parsed.issued_at {
+        return Err(CliError::Error(
+            "validité temporelle incohérente".to_owned(),
+        ));
+    }
+    if b64_encode(&parsed.nonce) != document.challenge_id {
+        return Err(CliError::Error(
+            "challenge_id différent du nonce du transcript".to_owned(),
+        ));
+    }
+    let now = now_secs();
+    if parsed.issued_at > now.saturating_add(60) {
+        return Err(CliError::Error("challenge émis dans le futur".to_owned()));
+    }
+    if parsed.expires_at <= now {
+        return Err(CliError::Error(
+            "challenge expiré avant signature".to_owned(),
+        ));
+    }
+    if parsed.expires_at.saturating_sub(parsed.issued_at) > 300 {
+        return Err(CliError::Error(
+            "durée de challenge anormale (maximum 300 s)".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn device_from(reply: AdminResponse) -> Result<DeviceInfo, CliError> {
@@ -425,5 +633,66 @@ fn default_runtime_dir() -> PathBuf {
         env::temp_dir().join(format!("linux-mobile-unlock-{}", unsafe {
             libc::geteuid()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_tampered_challenge_document_before_signing() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_id = [0x11u8; 16];
+        fs::write(
+            directory.path().join("host_id"),
+            lmu_protocol::hex_encode(&host_id),
+        )
+        .unwrap();
+        let nonce = [0xabu8; 32];
+        let issued_at = now_secs();
+        let transcript = Transcript::new(
+            host_id,
+            "dev_test",
+            "demo-lock-1",
+            nonce,
+            issued_at,
+            issued_at + 30,
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        let parsed = Transcript::decode(&transcript).unwrap();
+        let document = ChallengeResponse {
+            protocol_version: 1,
+            challenge_id: b64_encode(&nonce),
+            transcript_b64: b64_encode(&transcript),
+            host_id: lmu_protocol::hex_encode(&host_id),
+            device_id: "dev_test".to_owned(),
+            purpose: "unlock".to_owned(),
+            target: "demo-lock-1".to_owned(),
+            issued_at,
+            expires_at: issued_at + 30,
+            signature_algorithm: "ECDSA_P256_SHA256_DER".to_owned(),
+        };
+        assert!(validate_challenge_document(
+            &document,
+            &parsed,
+            directory.path(),
+            "dev_test",
+            Some("demo-lock-1")
+        )
+        .is_ok());
+
+        let mut tampered = document.clone();
+        tampered.target = "autre-cible".to_owned();
+        assert!(validate_challenge_document(
+            &tampered,
+            &parsed,
+            directory.path(),
+            "dev_test",
+            Some("demo-lock-1")
+        )
+        .is_err());
     }
 }
