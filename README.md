@@ -2,7 +2,7 @@
 
 Déverrouiller une session Linux depuis un smartphone après une authentification biométrique et une vérification cryptographique locale.
 
-> **Statut : cadrage du projet.** Le dépôt ne contient pas encore d'application utilisable. L'architecture, le protocole et l'intégration au verrouillage Linux doivent être validés avant l'implémentation.
+> **Statut : jalon 1 (démonstrateur local) implémenté.** Le dépôt contient un workspace Rust qui vérifie une signature P-256 locale et produit une autorisation de test. Aucune session n'est encore déverrouillée : l'application iPhone (jalon 2) et l'intégration PAM/Hyprlock (jalon 3) restent à faire.
 
 ## Objectif
 
@@ -26,6 +26,14 @@ Une demande initiée depuis l'écran verrouillé est envisagée après le MVP, s
 
 Android fait partie de la vision du produit, mais la première validation cible **Arch Linux, Hyprland/Hyprlock et un iPhone 15**. Bluetooth, Wake-on-LAN, `sudo`, LUKS et connexion après redémarrage sont hors du MVP.
 
+## État d'implémentation
+
+- **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés, dont quatre tests de bout en bout avec les vrais binaires ; aucun accès PAM ni Hyprlock.
+- **Jalon 2 — à faire** : application Flutter, clé Secure Enclave protégée par biométrie, TLS et identité du PC sur le LAN.
+- **Jalon 3 — à faire** : module PAM lié à l'utilisateur et à l'instance de verrouillage, tests en VM.
+
+Le démonstrateur écoute uniquement sur loopback et produit une **autorisation de test** : elle ne déverrouille rien. Commandes de reproduction, format exact des octets signés et limites dans [docs/002-protocole-jalon-1.md](docs/002-protocole-jalon-1.md).
+
 ## Principes de sécurité
 
 - Aucun déverrouillage sur la seule présence d'un appareil sur le réseau.
@@ -48,6 +56,11 @@ Ces principes sont des exigences, **pas des garanties déjà implémentées**. U
 | Communication | Réseau local, découverte mDNS et transport sécurisé | Échanger les demandes et les preuves |
 
 Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin exact entre une preuve vérifiée et le déverrouillage de Hyprlock ne doit pas être supposé.
+
+## Documents
+
+- [Audit de faisabilité — déverrouillage de Hyprlock par preuve cryptographique](docs/001-audit-faisabilite-hyprlock.md) : état vérifié de l'intégration PAM/Hyprlock, points d'intégration et privilèges, risques, architecture recommandée et plan de validation sans modifier la configuration PAM principale.
+- [Jalon 1 — protocole d'authentification locale](docs/002-protocole-jalon-1.md) : format binaire signé, API, administration locale, commandes de démonstration et résultats des tests.
 
 ## Prochaines étapes
 

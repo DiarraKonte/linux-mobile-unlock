@@ -1,0 +1,13 @@
+[package]
+name = "lmu-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Transcript binaire, clés P-256 et vérification ECDSA du projet Linux Mobile Unlock"
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+p256 = { version = "0.13.2", features = ["ecdsa"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+thiserror.workspace = true

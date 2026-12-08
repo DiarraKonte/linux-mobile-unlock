@@ -1,0 +1,10 @@
+/target
+
+# Clés privées de test : ne doivent jamais être versionnées.
+*.key
+*.key.json
+clients/
+
+# Challenge JSON généré par la démonstration.
+challenge.json
+*.challenge.json
