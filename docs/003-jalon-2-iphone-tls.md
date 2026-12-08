@@ -2,7 +2,7 @@
 
 **Date** : 8 décembre 2026  
 **Branche** : `codex/jalon-2-iphone` (part de `0ced98f`)  
-**Statut** : code Rust et Flutter écrit ; tests Rust et Dart exécutés sur Linux ; compilation iOS préparée dans GitHub Actions. **Aucun essai sur iPhone réel n'a été effectué.**
+**Statut** : code Rust et Flutter écrit ; tests Rust, Dart et vecteurs Swift réussis ; compilation iOS release non signée réussie dans GitHub Actions. **Aucun essai sur iPhone réel n'a été effectué.**
 
 Ce document décrit ce qui est réellement dans le dépôt et ce qui reste à vérifier. Le jalon 1 reste la référence du protocole ; il n'est pas remplacé.
 
@@ -215,10 +215,18 @@ Le poste de développement est sous Linux : Flutter peut analyser et tester Dart
 
 Statut à distinguer :
 
-- **code analysé** : `flutter analyze` sur Linux — vérifié ;
-- **tests Dart** : `flutter test` sur Linux — vérifié ;
-- **compilation iOS** : préparée dans le workflow, **pas exécutée sur cette machine** ;
+- **code analysé** : `flutter analyze` sur Linux et macOS — vérifié ;
+- **tests Dart** : `flutter test` sur Linux et macOS — vérifié ;
+- **vecteurs Swift** : CryptoKit sur macOS — vérifié ;
+- **compilation iOS** : `flutter build ios --release --no-codesign` sur macOS — vérifié ;
 - **installation et essai iPhone** : **non effectués**.
+
+Résultat du 8 décembre 2026, commit `f93811e`, [exécution 48179332719](https://github.com/DiarraKonte/linux-mobile-unlock/actions/runs/48179332719) : les deux jobs (Rust et macOS) ont réussi. L'artefact `Runner-unsigned-ipa` contient :
+
+- `Runner-unsigned.ipa` — 6 876 875 octets ; SHA-256 `99c0caa3a95f8f3d6c240de0bee11c26d48430a6c358c9c28f8494e65e8207ca` ;
+- `Runner-unsigned.ipa.sha256`.
+
+L'IPA téléchargé depuis l'artefact a été contrôlé localement : l'archive contient `Payload/Runner.app`, le binaire est un Mach-O 64 bits arm64, le bundle est `io.linuxmobileunlock.lmuMobile` version 1.0.0 (build 1), et aucun répertoire `_CodeSignature` n'est présent. L'empreinte SHA-256 calculée localement correspond à celle publiée.
 
 Un build non signé ne prouve pas qu'une installation fonctionne. Le workflow ne contient aucun identifiant Apple ni secret de signature.
 
@@ -314,6 +322,8 @@ flutter analyze                 → No issues found
 flutter test                    → 5 tests, 0 échec
 ```
 
+La même exécution GitHub Actions a réussi `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, les tests Rust, `flutter analyze`, `flutter test`, les vecteurs Swift et la compilation iOS release non signée.
+
 Les tests Rust incluent un test E2E LAN et un test de refus d'un challenge JSON modifié avant signature. Le test E2E :
 
 - génère l'identité TLS ;
@@ -336,8 +346,8 @@ Vérifications effectuées (tests automatisés ou commandes réelles) :
 
 ## 11. Limites et points non validés
 
-- **Aucun essai réel sur l'iPhone 15.** La compilation iOS et l'installation SideStore restent à exécuter sur le runner macOS et l'appareil.
-- **Secure Enclave non testée en exécution** : le simulateur iOS ne fournit pas la Secure Enclave. Le code Swift compile seulement si le workflow Xcode réussit ; les tests matériels restent manuels.
+- **Aucun essai réel sur l'iPhone 15.** L'IPA non signé est produit, mais l'installation SideStore reste à exécuter sur l'appareil.
+- **Secure Enclave non testée en exécution** : le simulateur iOS ne fournit pas la Secure Enclave. Le code Swift compile et les vecteurs CryptoKit passent ; les tests matériels (création de clé, Face ID, signature) restent manuels.
 - **Pas de signature Apple dans le dépôt** : l'IPA du workflow est non signé ; SideStore le signe sur l'appareil.
 - **Pas de PAM/Hyprlock** : l'autorisation est une décision de test.
 - **Pas de QR code, mDNS, Bluetooth, notifications, arrière-plan ni Android** dans ce jalon.
