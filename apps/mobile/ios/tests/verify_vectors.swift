@@ -83,7 +83,9 @@ let publicData = try base64URL(publicKeyB64)
 guard publicData.count == 65, publicData.first == 0x04 else {
   fatalError("clé publique SEC1 non compressée attendue")
 }
-let publicKey = try P256.Signing.PublicKey(rawRepresentation: publicData)
+// Le format partagé est SEC1 non compressé (65 octets, préfixe 04).
+// CryptoKit nomme ce format x9.63 ; rawRepresentation attend 64 octets x||y.
+let publicKey = try P256.Signing.PublicKey(x963Representation: publicData)
 let digest = SHA256.hash(data: publicData)
 let derivedDevice = "dev_" + hex(Data(digest).prefix(8))
 guard derivedDevice == expectedDevice else { fatalError("device_id dérivé faux") }
