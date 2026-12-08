@@ -204,10 +204,15 @@ final class SecureKeyPlugin: NSObject {
     ]
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess, let key = item as? SecKey else {
+    guard status == errSecSuccess, let item else {
       return nil
     }
-    return key
+    // SecKey est un type Core Foundation : un downcast conditionnel est
+    // toujours vrai pour le compilateur. Le type ID est vérifié explicitement.
+    guard CFGetTypeID(item) == SecKeyGetTypeID() else {
+      return nil
+    }
+    return (item as! SecKey)
   }
 
   private func exportPublicKey(_ privateKey: SecKey) -> String? {
