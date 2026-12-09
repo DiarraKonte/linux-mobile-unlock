@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - codex/jalon-2-iphone
+  pull_request:
+    branches:
+      - main
 
 jobs:
   rust:
@@ -51,9 +55,8 @@ jobs:
         run: |
           mkdir -p build/ios/ipa/Payload
           cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          cd build/ios/ipa
-          zip -qry ../Runner-unsigned.ipa Payload
-          shasum -a 256 ../Runner-unsigned.ipa > ../Runner-unsigned.ipa.sha256
+          (cd build/ios/ipa && zip -qry ../Runner-unsigned.ipa Payload)
+          (cd build/ios && shasum -a 256 Runner-unsigned.ipa > Runner-unsigned.ipa.sha256)
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
