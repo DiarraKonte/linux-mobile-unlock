@@ -7,8 +7,12 @@ use thiserror::Error;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:7878";
 pub const DEFAULT_CHALLENGE_TTL: Duration = Duration::from_secs(30);
+pub const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(120);
+pub const DEFAULT_UNLOCK_TTL: Duration = Duration::from_secs(30);
+pub const DEFAULT_GRANT_TTL: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 256;
 pub const DEFAULT_MAX_PENDING_PER_DEVICE: usize = 8;
+pub const DEFAULT_MAX_PAIRING_SESSIONS: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -22,8 +26,13 @@ pub struct Config {
     pub tls_cert: PathBuf,
     pub tls_key: PathBuf,
     pub challenge_ttl: Duration,
+    pub pairing_ttl: Duration,
+    pub unlock_ttl: Duration,
+    pub grant_ttl: Duration,
     pub max_pending_challenges: usize,
     pub max_pending_per_device: usize,
+    pub max_pairing_sessions: usize,
+    pub host_name: String,
 }
 
 impl Config {
@@ -57,8 +66,15 @@ impl Config {
             tls_cert,
             tls_key,
             challenge_ttl: DEFAULT_CHALLENGE_TTL,
+            pairing_ttl: DEFAULT_PAIRING_TTL,
+            unlock_ttl: DEFAULT_UNLOCK_TTL,
+            grant_ttl: DEFAULT_GRANT_TTL,
             max_pending_challenges: DEFAULT_MAX_PENDING_CHALLENGES,
             max_pending_per_device: DEFAULT_MAX_PENDING_PER_DEVICE,
+            max_pairing_sessions: DEFAULT_MAX_PAIRING_SESSIONS,
+            host_name: env::var("LMU_HOST_NAME")
+                .or_else(|_| env::var("HOSTNAME"))
+                .unwrap_or_else(|_| "PC Linux".to_owned()),
         })
     }
 
@@ -92,8 +108,15 @@ impl Config {
                 }
             }
         }
-        if self.challenge_ttl.is_zero() {
-            return Err(ConfigError::InvalidValue("challenge_ttl doit être > 0"));
+        if self.challenge_ttl.is_zero()
+            || self.pairing_ttl.is_zero()
+            || self.unlock_ttl.is_zero()
+            || self.grant_ttl.is_zero()
+        {
+            return Err(ConfigError::InvalidValue("les délais doivent être > 0"));
+        }
+        if self.host_name.trim().is_empty() || self.host_name.chars().any(char::is_control) {
+            return Err(ConfigError::InvalidValue("host_name invalide"));
         }
         if self.max_pending_challenges == 0
             || self.max_pending_per_device == 0
@@ -108,6 +131,10 @@ impl Config {
 
     pub fn admin_socket_path(&self) -> PathBuf {
         self.runtime_dir.join("admin.sock")
+    }
+
+    pub fn pam_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("pam.sock")
     }
 }
 

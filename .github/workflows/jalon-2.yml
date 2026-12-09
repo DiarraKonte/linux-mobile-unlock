@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - codex/jalon-2-iphone
+      - codex/jalon-3-hyprlock
   pull_request:
     branches:
       - main

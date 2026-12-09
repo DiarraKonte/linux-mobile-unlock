@@ -11,7 +11,9 @@
 
 mod crypto;
 mod encoding;
+pub mod pairing;
 mod transcript;
+pub mod unlock;
 pub mod wire;
 
 pub use crypto::{
@@ -21,10 +23,16 @@ pub use crypto::{
     verifying_key_to_b64,
 };
 pub use encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
+pub use pairing::{
+    decode_pairing_id, decode_pairing_secret, pairing_secret_hash, random_pairing_id,
+    random_pairing_secret, valid_device_name, PairingTranscript, PAIRING_ID_LEN,
+    PAIRING_SECRET_LEN, PAIRING_VERSION,
+};
 pub use transcript::{
     valid_device_id, valid_target, Purpose, Transcript, HOST_ID_LEN, MAX_ID_LEN,
     MAX_TRANSCRIPT_LEN, NONCE_LEN, PROTOCOL_VERSION,
 };
+pub use unlock::{valid_boot_id, valid_lock_id, valid_user, UnlockTranscript, UNLOCK_VERSION};
 
 use thiserror::Error;
 
@@ -61,4 +69,16 @@ pub enum ProtocolError {
     InvalidHex,
     #[error("transcript trop long")]
     TranscriptTooLong,
+    #[error("nom d'appareil invalide")]
+    InvalidDeviceName,
+    #[error("secret d'association invalide")]
+    InvalidPairingSecret,
+    #[error("identifiant d'association invalide")]
+    InvalidPairingId,
+    #[error("nom d'utilisateur invalide")]
+    InvalidUser,
+    #[error("identifiant d'instance de verrouillage invalide")]
+    InvalidLockId,
+    #[error("boot_id invalide")]
+    InvalidBootId,
 }

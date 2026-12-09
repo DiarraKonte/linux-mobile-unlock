@@ -1,0 +1,14 @@
+[package]
+name = "lmu-pam"
+version.workspace = true
+edition.workspace = true
+description = "Module PAM minimal pour Linux Mobile Unlock (jalon 3)"
+
+[lib]
+name = "pam_mobileunlock"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"

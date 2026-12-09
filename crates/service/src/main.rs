@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use lmu_service::{admin, api, app::AppState, config::Config};
+use lmu_service::{admin, api, app::AppState, config::Config, pam};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
@@ -29,8 +29,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| lock_error("runtime_dir", error))?;
     let state = Arc::new(AppState::load(&config)?);
     let admin_socket = config.admin_socket_path();
+    let pam_socket = config.pam_socket_path();
 
     let admin_state = Arc::clone(&state);
+    let pam_state = Arc::clone(&state);
     let http_state = Arc::clone(&state);
     let app = api::router(http_state);
 
@@ -43,12 +45,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             bind = %config.bind,
             state_dir = %config.state_dir.display(),
             host_id = %state.host_id_hex(),
-            "service prêt — LAN TLS uniquement, autorisation de TEST seulement"
+            "service prêt — LAN TLS uniquement, jalon 3 (PAM local)"
         );
         tokio::select! {
             result = admin::serve(admin_state, admin_socket) => {
                 if let Err(error) = result {
                     error!(error = %error, "socket d'administration arrêté");
+                    return Err(error.into());
+                }
+            }
+            result = pam::serve(pam_state, pam_socket) => {
+                if let Err(error) = result {
+                    error!(error = %error, "socket PAM arrêté");
                     return Err(error.into());
                 }
             }
@@ -68,12 +76,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             bind = %local_addr,
             state_dir = %config.state_dir.display(),
             host_id = %state.host_id_hex(),
-            "service prêt — loopback uniquement, autorisation de TEST seulement"
+            "service prêt — loopback uniquement, jalon 3 (PAM local)"
         );
         tokio::select! {
             result = admin::serve(admin_state, admin_socket) => {
                 if let Err(error) = result {
                     error!(error = %error, "socket d'administration arrêté");
+                    return Err(error.into());
+                }
+            }
+            result = pam::serve(pam_state, pam_socket) => {
+                if let Err(error) = result {
+                    error!(error = %error, "socket PAM arrêté");
                     return Err(error.into());
                 }
             }

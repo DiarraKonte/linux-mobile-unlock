@@ -21,6 +21,7 @@ rcgen = "0.14"
 if-addrs = "0.16"
 sha2 = "0.10"
 url = "2"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 libc = "0.2"
 
 [dev-dependencies]
