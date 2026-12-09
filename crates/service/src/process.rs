@@ -5,6 +5,8 @@ use std::{
     path::Path,
 };
 
+use tracing::{debug, warn};
+
 use crate::ServiceError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,14 +15,20 @@ pub struct ProcessInfo {
     pub uid: u32,
     pub starttime: u64,
     pub exe: String,
+    pub comm: String,
 }
 
 impl ProcessInfo {
     pub fn is_hyprlock(&self) -> bool {
+        let matches = |name: &str| name == "hyprlock" || name.starts_with("hyprlock-");
+        if self.exe.is_empty() {
+            // `exe` a été refusé par Yama : le nom court est le seul indice.
+            return matches(&self.comm);
+        }
         Path::new(&self.exe)
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name == "hyprlock" || name.starts_with("hyprlock-"))
+            .is_some_and(matches)
     }
 }
 
@@ -32,21 +40,44 @@ pub fn process_info(pid: u32) -> Result<ProcessInfo, ServiceError> {
 
 pub fn process_info_from_root(proc_root: &Path, pid: u32) -> Result<ProcessInfo, ServiceError> {
     let directory = proc_root.join(pid.to_string());
-    let stat =
-        fs::read_to_string(directory.join("stat")).map_err(|_| ServiceError::ProcessUnavailable)?;
-    let starttime = parse_starttime(&stat).ok_or(ServiceError::ProcessUnavailable)?;
-    let exe = fs::read_link(directory.join("exe"))
-        .map_err(|_| ServiceError::ProcessUnavailable)?
-        .to_string_lossy()
-        .into_owned();
+    let stat = fs::read_to_string(directory.join("stat")).map_err(|error| {
+        debug!(pid, error = %error, "stat du processus appelant illisible");
+        ServiceError::ProcessUnavailable
+    })?;
+    let starttime = parse_starttime(&stat).ok_or_else(|| {
+        warn!(pid, "starttime du processus appelant illisible");
+        ServiceError::ProcessUnavailable
+    })?;
+    let comm = parse_comm(&stat).ok_or_else(|| {
+        warn!(pid, "nom du processus appelant illisible");
+        ServiceError::ProcessUnavailable
+    })?;
+    // Yama ptrace_scope=1 peut refuser la lecture de `/proc/<pid>/exe`
+    // depuis un service qui n'est pas l'ancêtre du processus. Le nom
+    // court (`comm`), déjà présent dans `stat`, reste lisible.
+    let exe = match fs::read_link(directory.join("exe")) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            debug!(pid, error = %error, "exe du processus appelant illisible, repli sur comm");
+            String::new()
+        }
+        Err(error) => {
+            warn!(pid, error = %error, "exe du processus appelant illisible");
+            return Err(ServiceError::ProcessUnavailable);
+        }
+    };
     let uid = fs::metadata(&directory)
-        .map_err(|_| ServiceError::ProcessUnavailable)?
+        .map_err(|error| {
+            warn!(pid, error = %error, "uid du processus appelant illisible");
+            ServiceError::ProcessUnavailable
+        })?
         .uid();
     Ok(ProcessInfo {
         pid,
         uid,
         starttime,
         exe,
+        comm,
     })
 }
 
@@ -56,6 +87,16 @@ fn parse_starttime(stat: &str) -> Option<u64> {
     let close = stat.rfind(')')?;
     let rest = stat.get(close + 1..)?.trim_start();
     rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Le nom court est entre la première `(` et la dernière `)`.
+fn parse_comm(stat: &str) -> Option<String> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    stat.get(open + 1..close).map(str::to_owned)
 }
 
 pub fn read_boot_id() -> Result<String, ServiceError> {
@@ -149,6 +190,7 @@ mod tests {
         let info = process_info_from_root(&proc_root, 123).unwrap();
         assert_eq!(info.pid, 123);
         assert_eq!(info.starttime, 4242);
+        assert_eq!(info.comm, "hyprlock");
         assert!(info.is_hyprlock());
         assert_eq!(info.uid, unsafe { libc::geteuid() });
     }
@@ -160,6 +202,31 @@ mod tests {
             uid: 1000,
             starttime: 1,
             exe: "/usr/bin/bash".to_owned(),
+            comm: "bash".to_owned(),
+        };
+        assert!(!info.is_hyprlock());
+    }
+
+    #[test]
+    fn accepts_the_kernel_comm_when_exe_is_unreadable() {
+        let info = ProcessInfo {
+            pid: 597,
+            uid: 1000,
+            starttime: 123,
+            exe: String::new(),
+            comm: "hyprlock".to_owned(),
+        };
+        assert!(info.is_hyprlock());
+    }
+
+    #[test]
+    fn rejects_a_foreign_exe_even_with_a_hyprlock_comm() {
+        let info = ProcessInfo {
+            pid: 597,
+            uid: 1000,
+            starttime: 123,
+            exe: "/usr/bin/bash".to_owned(),
+            comm: "hyprlock".to_owned(),
         };
         assert!(!info.is_hyprlock());
     }

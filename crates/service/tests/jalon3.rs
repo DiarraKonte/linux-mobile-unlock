@@ -1,5 +1,6 @@
 use std::{
     fs,
+    net::IpAddr,
     path::PathBuf,
     sync::Arc,
     thread,
@@ -38,6 +39,14 @@ struct Harness {
 
 impl Harness {
     fn new(pairing_ttl: Duration, grant_ttl: Duration) -> Self {
+        Self::new_with_advertise(pairing_ttl, grant_ttl, None)
+    }
+
+    fn new_with_advertise(
+        pairing_ttl: Duration,
+        grant_ttl: Duration,
+        advertise_host: Option<IpAddr>,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let state_dir = directory.path().join("state");
         let tls_dir = state_dir.join("tls");
@@ -63,6 +72,7 @@ impl Harness {
             max_pending_challenges: 16,
             max_pending_per_device: 4,
             max_pairing_sessions: 4,
+            advertise_host,
             host_name: "test-pc".to_owned(),
         };
         let state = Arc::new(AppState::load(&config).unwrap());
@@ -805,6 +815,18 @@ async fn expired_pairing_and_grant_are_refused() {
 }
 
 #[test]
+fn pairing_advertises_the_configured_host() {
+    let harness = Harness::new_with_advertise(
+        Duration::from_secs(120),
+        Duration::from_secs(30),
+        Some("192.168.1.17".parse().unwrap()),
+    );
+    let start = harness.state.start_pairing().unwrap();
+    assert_eq!(start.host, "192.168.1.17");
+    assert_eq!(start.port, 7878);
+}
+
+#[test]
 fn config_paths_include_pam_socket() {
     let directory = tempfile::tempdir().unwrap();
     let config = Config {
@@ -821,6 +843,7 @@ fn config_paths_include_pam_socket() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
     assert_eq!(

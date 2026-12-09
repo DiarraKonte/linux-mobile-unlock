@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{process, AppState};
 
@@ -62,6 +62,11 @@ pub async fn serve(state: Arc<AppState>, path: PathBuf) -> io::Result<()> {
 
 async fn handle_connection(mut stream: UnixStream, state: Arc<AppState>) -> io::Result<()> {
     let credentials = stream.peer_cred()?;
+    debug!(
+        peer_pid = credentials.pid(),
+        peer_uid = credentials.uid(),
+        "connexion PAM reçue"
+    );
     let service_uid = unsafe { libc::geteuid() };
     if credentials.uid() != service_uid {
         return reject(stream, "forbidden", "UID différent du service").await;
@@ -87,6 +92,13 @@ async fn handle_connection(mut stream: UnixStream, state: Arc<AppState>) -> io::
         Ok(request) => dispatch(&state, request, pid, credentials.uid()),
         Err(error) => PamResponse::error("invalid_request", &error.to_string()),
     };
+    if !response.ok {
+        warn!(
+            error = response.error.as_deref().unwrap_or("inconnu"),
+            message = response.message.as_deref().unwrap_or(""),
+            "requête PAM refusée"
+        );
+    }
     write_response(&mut stream, &response).await?;
     stream.shutdown().await?;
     Ok(())

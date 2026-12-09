@@ -2,7 +2,7 @@
 
 Déverrouiller une session Linux depuis un smartphone après une authentification biométrique et une vérification cryptographique locale.
 
-> **Statut : jalon 3 écrit, non validé sur Hyprlock réel.** Le jalon 2 (LAN TLS et application iPhone) a été validé sur iPhone 15 par l'utilisateur. Le jalon 3 ajoute l'association par QR, la liste persistante des PC, un module PAM et des grants à usage unique. Les tests Rust et Dart passent ; la compilation iOS et le déverrouillage Hyprlock réel restent à exécuter. L'utilisateur rapporte les essais iPhone du jalon 2 ; l'agent ne les a pas observés.
+> **Statut : jalon 3 validé dans une VM Arch Linux isolée le 9 décembre 2026.** Le jalon 2 (LAN TLS et application iPhone) a été validé sur iPhone 15 par l'utilisateur. Le jalon 3 ajoute l'association par QR, la liste persistante des PC, un module PAM et des grants à usage unique. Le parcours QR → Face ID → preuve → grant → PAM → déverrouillage Hyprlock a été observé, ainsi que le mot de passe de secours, l'annulation Face ID, le grant expiré et la révocation. La compilation iOS n'a pas été relancée. Les actions Face ID sont rapportées par l'utilisateur ; les journaux du service et de Hyprlock ont été observés.
 
 ## Objectif
 
@@ -30,7 +30,7 @@ Android fait partie de la vision du produit, mais la première validation cible 
 
 - **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés lors de sa validation ; aucun accès PAM ni Hyprlock.
 - **Jalon 2 — validé sur iPhone 15 par l'utilisateur** : mode LAN TLS explicite, certificat auto-signé épinglé par SHA-256, application Flutter, clé Secure Enclave protégée par Face ID, validation du transcript avant signature, vecteurs Rust/Swift/Dart et workflow macOS. 40 tests Rust, 5 tests Flutter, vecteurs Swift et compilation iOS release non signée réussis. L'utilisateur rapporte l'installation SideStore, l'association manuelle, l'autorisation après Face ID, le refus après annulation et le refus quand le service est arrêté. Ces essais matériels n'ont pas été exécutés par l'agent.
-- **Jalon 3 — code écrit, validation Hyprlock à faire** : association par QR avec confirmation locale, PC mémorisé dans l'application, module PAM `pam_mobileunlock.so`, socket Unix avec `SO_PEERCRED`, grants courts liés à l'utilisateur et à l'instance Hyprlock, consommation unique, révocation. Tests Rust et Dart réussis ; aucun déverrouillage Hyprlock réel observé. Procédure VM dans [docs/004-jalon-3-qr-hyprlock.md](docs/004-jalon-3-qr-hyprlock.md).
+- **Jalon 3 — validé dans une VM le 9 décembre 2026** : association par QR avec confirmation locale, PC mémorisé dans l'application, module PAM `pam_mobileunlock.so`, socket Unix avec `SO_PEERCRED`, grants courts liés à l'utilisateur et à l'instance Hyprlock, consommation unique, révocation. Déverrouillage Hyprlock réel observé ; mot de passe de secours, Face ID annulé, grant expiré et téléphone révoqué testés. Le service se replie sur `comm` quand Yama refuse `/proc/<pid>/exe`. Détails et limites dans [docs/004-jalon-3-qr-hyprlock.md](docs/004-jalon-3-qr-hyprlock.md).
 
 Le mode par défaut reste **loopback HTTP**. Un mode LAN explicite (`LMU_LAN=1`) impose TLS et une empreinte épinglée, sans repli HTTP. L'autorisation produite reste une **autorisation de test** : elle ne déverrouille rien. Commandes et limites dans [docs/003-jalon-2-iphone-tls.md](docs/003-jalon-2-iphone-tls.md).
 
@@ -66,8 +66,8 @@ Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin
 
 ## Prochaines étapes
 
-1. Valider le jalon 3 dans une VM avec Hyprlock et le module PAM, sans toucher à la configuration PAM principale.
-2. Essayer le parcours QR et le déverrouillage sur l'iPhone 15, puis documenter les résultats observés.
+1. Recompiler l'application iOS et rejouer le parcours QR sur l'iPhone 15 après la révocation du téléphone de test.
+2. Rejouer le rejeu de la même preuve depuis l'iPhone, ou ajouter un test d'intégration qui capture et rejoue une preuve signée.
 3. Figer le modèle de menaces et couvrir les cas matériels restants (rotation de clé, changement de biométries, empreinte TLS erronée).
 
 Les contributions, instructions d'installation et procédures de publication seront ajoutées lorsque ces décisions seront validées. Pour le moment, ce README décrit la cible et l'état du projet ; il ne constitue pas un guide d'installation.

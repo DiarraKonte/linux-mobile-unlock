@@ -2,11 +2,11 @@
 
 **Date** : 9 décembre 2026
 
-**Branche** : `codex/jalon-3-hyprlock` (part de `main`, commit `62ef3ba`)
+**Branche** : `codex/jalon-3-validation-vm` (part de `origin/main`, commit `1802244`)
 
-**Statut** : code Rust, module PAM et application Flutter écrits ; tests Rust et Dart réussis ; commande QR observée localement. **Aucun déverrouillage Hyprlock réel n'a été observé.** Aucune compilation iOS n'a été lancée sur cette machine Linux. Les essais iPhone du jalon 2 restent des essais **rapportés par l'utilisateur** ; le parcours QR du jalon 3 n'a pas été essayé sur iPhone.
+**Statut** : **validé dans une VM Arch Linux isolée le 9 décembre 2026**. Le parcours QR → Face ID → preuve → grant → PAM → déverrouillage Hyprlock a été observé. Le mot de passe de secours, l’annulation Face ID, le grant expiré, la nouvelle approbation après expiration et la révocation du téléphone ont été testés. Aucune compilation iOS n’a été lancée sur cette machine Linux. Les actions Face ID sont rapportées par l’utilisateur ; les journaux du service et de Hyprlock ont été observés par l’agent.
 
-Ce document décrit le code présent, les tests réellement exécutés et les validations qui restent à faire dans une VM. Il ne remplace pas les documents des jalons 1 et 2.
+Ce document décrit le code, les commandes, les résultats réellement obtenus et les limites restantes. Il ne remplace pas les documents des jalons 1 et 2.
 
 ## 1. Ce qui est livré
 
@@ -20,8 +20,8 @@ Ce document décrit le code présent, les tests réellement exécutés et les va
 | Suppression locale distincte de la révocation Linux | écrit |
 | Socket PAM local et grants à usage unique | écrit, testé |
 | Module PAM `pam_mobileunlock.so` | écrit, testé hors PAM |
-| Unité systemd utilisateur | exemple fourni, non installé |
-| Validation PAM/Hyprlock réelle | **non faite** : procédure fournie |
+| Unité systemd utilisateur | exemple fourni, installé dans la VM |
+| Validation PAM/Hyprlock réelle | **faite dans la VM** : téléphone, mot de passe, annulation, expiration, révocation |
 
 ## 2. Architecture retenue
 
@@ -202,7 +202,9 @@ Le service écoute sur `$LMU_RUNTIME_DIR/pam.sock`, permissions `0600`, même UI
 {"op":"consume","lock_id":"<32 hex>"}
 ```
 
-Le service ne fait pas confiance au PID déclaré : il lit `SO_PEERCRED`, puis `/proc/<pid>/stat` (starttime), `/proc/<pid>/exe` (doit être Hyprlock) et l'UID. Le `user` PAM doit correspondre à l'UID du processus. Une instance déjà enregistrée est réutilisée seulement si PID et starttime sont identiques.
+Le service ne fait pas confiance au PID déclaré : il lit `SO_PEERCRED`, puis `/proc/<pid>/stat` (starttime et nom court `comm`), tente `/proc/<pid>/exe` et vérifie l'UID. Le `user` PAM doit correspondre à l'UID du processus. Une instance déjà enregistrée est réutilisée seulement si PID et starttime sont identiques.
+
+Sous Yama `kernel.yama.ptrace_scope=1`, `/proc/<pid>/exe` peut renvoyer `EACCES` quand le service n'est pas l'ancêtre de Hyprlock. Dans ce cas seulement, le service utilise `comm` comme repli. `exe` reste la vérification préférée ; `comm` est limité à 15 caractères et peut être modifié par un processus du même UID. La protection réelle reste : même UID, socket `0600`, service PAM `hyprlock-audit`, instance liée au PID et au starttime.
 
 ### 4.4 Module PAM
 
@@ -540,12 +542,15 @@ La procédure du jalon 2 reste valable (docs/003, section 8) :
 
 ## 7. Résultats réellement obtenus
 
+> **Mise à jour du 9 décembre 2026** : les sections 7.1 à 7.3 décrivent l'état avant la validation VM. Les résultats réels sont en section 11. Les mentions « non lancé » ci-dessous sont historiques.
+
 ### 7.1 Vérifications locales
 
 ```text
 cargo fmt --check                                      → exit 0
 cargo clippy --workspace --all-targets -- -D warnings  → exit 0
-cargo test --workspace                                 → 88 tests, 0 échec
+cargo test --workspace                                 → 88 tests, 0 échec (avant la correction comm)
+cargo test -p lmu-service --lib --test jalon3 --test flow → 21 + 14 + 16 tests, 0 échec (validation finale)
 cd apps/mobile && flutter analyze                      → No issues found
 cd apps/mobile && flutter test                         → 13 tests, 0 échec
 ```
@@ -555,7 +560,7 @@ Détail des tests Rust :
 - `lmu-cli` : 8 tests unitaires + 3 tests d'intégration ;
 - `lmu-pam` : 8 tests (socket absent, timeout, réponse malformée, consommation) ;
 - `lmu-protocol` : 7 tests unitaires + 8 tests de protocole + 1 vecteur ;
-- `lmu-service` : 19 tests unitaires + 5 tests E2E + 14 tests de flux + 15 tests jalon 3.
+- `lmu-service` : 21 tests unitaires + 16 tests de flux + 14 tests jalon 3 lors de la validation finale (les 5 tests E2E et les 15 tests jalon 3 précédents datent de l'état initial).
 
 Commande QR observée localement :
 
@@ -577,23 +582,18 @@ Tests de régression ajoutés :
 - grants : expiration sans consommation, ancien grant refusé, nouveau grant consommé une seule fois, rétention, deux approbations concurrentes, révocation d'un ancien grant, disparition de l'instance ;
 - test unitaire : un échec d'enregistrement laisse la session en attente.
 
-### 7.3 Ce qui n'a pas été exécuté
+### 7.3 État avant la validation VM (historique)
 
-- **Compilation iOS** : non lancée sur cette machine Linux. Le workflow est prêt mais n'a pas été poussé.
-- **Installation iPhone du jalon 3** : non faite. Les essais iPhone du jalon 2 sont rapportés par l'utilisateur, pas observés par l'agent.
-- **Hyprlock réel** : non lancé. Aucun déverrouillage réel n'a été observé.
-- **PAM réel** : le module a été compilé et testé hors PAM. La pile corrigée n'a pas été exécutée dans PAM. `pam_prompt`, `PAM_AUTHTOK`, `pam_faillock` et le déverrouillage Hyprlock restent à valider dans la VM.
-- **`pamtester`** : ne teste pas le chemin téléphone. Le socket PAM refuse un pair qui n'est pas Hyprlock. `pamtester` teste seulement les branches mot de passe et les replis ; il ne teste ni `pam_prompt` ni `PAM_AUTHTOK`.
-- **VM** : aucune VM n'a été confirmée sur cette machine. Les commandes ci-dessus sont la procédure à exécuter.
-- **`/etc/pam.d`** : aucun fichier n'a été modifié sur la machine principale.
+Avant le 9 décembre 2026, Hyprlock et PAM n'avaient pas été exécutés. La compilation iOS n'a toujours pas été lancée. Le parcours réel et ses résultats sont en section 11. Aucun fichier `/etc/pam.d` de la machine principale n'a été modifié.
 
-## 8. Limites et points non validés
+## 8. Limites restantes
 
-- **Le premier appel PAM** : le module exige une Entrée, mais le comportement exact de Hyprlock avant `acquireSessionLock()` n'a pas été observé.
-- **`pam_prompt` avec Hyprlock** : non testé. Si l'invite ne s'affiche pas, vérifier les labels `$PAMPROMPT` et `$PAMFAIL`.
-- **`PAM_AUTHTOK` + `pam_unix try_first_pass`** : non testé dans cette pile.
-- **`pam_faillock`** : la pile est corrigée selon `pam_faillock(8)` et `pam.conf(5)`, mais le comportement des compteurs n'a pas été mesuré. Un succès téléphone exécute `authsucc` et doit effacer le compteur ; un mot de passe incorrect exécute `authfail` et doit l'incrémenter. Une annulation téléphone retourne `PAM_IGNORE` ; elle ne doit pas compter comme un échec de mot de passe.
-- **Chemin téléphone avec `pamtester`** : impossible. Le service vérifie `/proc/<pid>/exe` et refuse un pair qui n'est pas Hyprlock. Le chemin complet exige Hyprlock dans la VM.
+La validation VM du 9 décembre 2026 a levé les doutes sur `pam_prompt`, `PAM_AUTHTOK`, le chemin téléphone complet et le déverrouillage Hyprlock. Les limites qui restent :
+
+- **Compilation et installation iOS** : la compilation iOS n'a pas été lancée sur cette machine Linux. L'application installée et les actions Face ID sont rapportées par l'utilisateur.
+- **Rejeu de la même preuve** : l'iPhone ne rejoue pas la même preuve dans l'interface. L'état observé après consommation est `grant_consumed`, et les tests unitaires couvrent la consommation unique. Un second envoi de vérification avec une signature de test a été refusé avant traitement (`malformed_signature`) ; il ne constitue pas un rejeu valide.
+- **Yama et `comm`** : quand `/proc/<pid>/exe` est refusé, le service se replie sur `comm`. Un processus du même UID peut choisir son `comm`. La protection reste limitée au même UID ; elle ne protège pas contre du code déjà exécuté sous cet UID.
+- **`pam_faillock`** : les trois échecs, le blocage et le déblocage ont été observés avec `pamtester` avant la validation téléphone. La séquence complète téléphone puis échecs n'a pas été rejouée après la correction `comm`.
 - **Une seule instance Hyprlock par utilisateur** : `request_unlock` refuse s'il y a zéro ou plusieurs verrous vivants pour l'utilisateur. Le multi-session n'est pas résolu.
 - **Pas de mDNS** : une adresse IP mémorisée suffit ; un changement d'adresse produit une erreur réseau.
 - **Pas de découverte automatique** : l'utilisateur doit scanner un QR.
@@ -631,6 +631,194 @@ apps/mobile/test/unlock_test.dart     tests du transcript v2
 
 ## 10. Conclusion
 
-Le code du jalon 3 est présent et les composants indépendants sont testés. Le parcours QR fonctionne localement jusqu'à l'affichage du QR. Le chemin PAM est implémenté avec des grants liés à l'instance, à l'utilisateur et au challenge, et le module ne peut pas retourner `PAM_SUCCESS` sans grant consommé.
+Le jalon 3 a été validé dans une VM Arch Linux isolée le 9 décembre 2026. Le parcours QR → Face ID → preuve → grant → PAM → Hyprlock a déverrouillé une session réelle. Le mot de passe de secours, l'annulation Face ID, le grant expiré, la nouvelle approbation après expiration et la révocation du téléphone ont été testés. Les résultats et les limites sont en section 11.
 
-La validation qui compte reste à faire : **une VM avec Hyprlock, le module PAM installé, un iPhone associé, et un déverrouillage réel observé**. Tant que cette validation n'a pas eu lieu, le jalon 3 ne doit pas être présenté comme un déverrouillage Hyprlock validé.
+La compilation iOS n'a pas été relancée. Le rejeu de la même preuve depuis l'iPhone n'a pas été exécuté ; la consommation unique est observée par l'état `grant_consumed` et couverte par les tests. Le téléphone de test est laissé révoqué ; une nouvelle association QR est nécessaire pour le réutiliser.
+
+## 11. Validation réelle dans la VM — 9 décembre 2026
+
+### 11.1 Environnement exact
+
+| Élément | Valeur |
+| --- | --- |
+| Hôte | Arch Linux, noyau `7.2.14-arch1-1`, 16 threads, 30 GiB de RAM |
+| Réseau hôte | `wlan0` `192.168.1.17/24` |
+| QEMU | `qemu-system-x86_64` 11.1.4, accélération KVM |
+| VM | `lmu-jalon3`, Arch Linux, noyau `7.3.7-arch1-1`, 4 vCPU, 8 GiB de RAM |
+| Bureau | Hyprland 0.57.2 |
+| Verrou | Hyprlock 0.9.8 |
+| Rust | 1.100.1 |
+| PAM | 1.7.3-1 |
+| Disque VM | `~/VMs/lmu-jalon3/lmu-jalon3.qcow2`, 30 Go, root btrfs |
+| Snapshot | `before-pam`, créé avant l'installation PAM |
+| Service | `lmu-service`, unité utilisateur, état dans `~/.local/state/linux-mobile-unlock` |
+| TLS | certificat auto-signé P-256, SAN `192.168.1.17`, empreinte `04:2f:90:23:7e:eb:c8:48:3c:0a:87:52:ba:43:99:ab:14:38:83:fd:f4:02:b9:26:9a:f6:26:02:3c:36:4b:35` |
+| Identité PC | `ee6d18a4a60aa17ec5f9347b2dee97f6` |
+| Téléphone | iPhone, appareil `dev_c662c7a9bcb1ce6b`, empreinte `c6:62:c7:a9:bc:b1:ce:6b:74:df:eb:70:11:ac:75:40`, laissé révoqué |
+
+Le réseau QEMU est en mode utilisateur : l'hôte expose `192.168.1.17:7878` vers `10.0.2.15:7878`, et `127.0.0.1:2222` vers le port SSH 22 de la VM. Le QR annonce l'adresse de l'hôte, pas l'adresse NAT de la VM.
+
+### 11.2 Commandes reproductibles
+
+Lancer la VM :
+
+```bash
+cd ~/VMs/lmu-jalon3
+qemu-system-x86_64 -name lmu-jalon3 -machine q35,accel=kvm -cpu host -smp 4 -m 8192 \
+  -drive file=lmu-jalon3.qcow2,if=virtio,format=qcow2 \
+  -drive file=seed.iso,format=raw,media=cdrom,readonly=on \
+  -device virtio-vga-gl -display gtk,gl=on,window-close=off -no-shutdown \
+  -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:192.168.1.17:7878-:7878 \
+  -monitor unix:monitor.sock,server,nowait -serial file:serial.log -boot order=c
+```
+
+`window-close=off` évite qu'une fermeture de fenêtre arrête la VM. `-no-quit` n'existe pas dans QEMU 11.1.4 et ne doit pas être utilisé.
+
+Installer le service et le module dans la VM :
+
+```bash
+cd ~/linux-mobile-unlock
+cargo build --release -p lmu-service -p lmu-pam
+sudo install -Dm755 target/release/lmu-service /usr/local/bin/lmu-service
+sudo install -Dm755 target/release/lmu-cli /usr/local/bin/lmu-cli
+sudo install -Dm755 target/release/libpam_mobileunlock.so \
+  /usr/local/lib/security/pam_mobileunlock.so
+sudo install -m644 artifacts/vm/pam-hyprlock-audit /etc/pam.d/hyprlock-audit
+systemctl --user daemon-reload
+systemctl --user restart lmu-service
+```
+
+Variables de l'unité utilisée :
+
+```text
+LMU_LAN=1
+LMU_BIND=10.0.2.15:7878
+LMU_ADVERTISE_HOST=192.168.1.17
+LMU_HOST_NAME=lmu-jalon3
+LMU_STATE_DIR=%h/.local/state/linux-mobile-unlock
+LMU_RUNTIME_DIR=%t/linux-mobile-unlock
+RUST_LOG=info
+```
+
+Lancer Hyprlock :
+
+```bash
+scp -P 2222 artifacts/vm/hyprlock-audit.conf lmu@127.0.0.1:/tmp/hyprlock-audit.conf
+ssh -p 2222 lmu@127.0.0.1
+systemd-run --user --unit=hyprlock-audit --collect \
+  /usr/bin/hyprlock --config /tmp/hyprlock-audit.conf
+```
+
+`hyprctl dispatch exec` échoue avec une erreur Lua dans Hyprland 0.57.2. `systemd-run --user` est la commande utilisée.
+
+Pour automatiser le mot de passe dans la VM isolée, sans l'afficher :
+
+```bash
+tr -d '\n' < ~/VMs/lmu-jalon3/vm-password.txt | \
+  ssh -p 2222 lmu@127.0.0.1 'wtype -; wtype -k Return'
+```
+
+`wtype` envoie des événements clavier Wayland. Ce n'est pas un clavier physique ; le chemin PAM est le même.
+
+Ordre d'utilisation important :
+
+1. Dans Hyprlock, appuyer une première fois sur Entrée. Le module enregistre l'instance et affiche l'invite téléphone.
+2. Sur l'iPhone, approuver Face ID. Le service émet le challenge et accepte la preuve.
+3. Appuyer une seconde fois sur Entrée. Le module consomme le grant et Hyprlock se déverrouille.
+
+Si l'iPhone demande le déverrouillage avant la première Entrée, le service répond `no_lock_instance` : aucune instance Hyprlock n'est encore enregistrée. C'est le premier essai qui a échoué.
+
+### 11.3 Résultats observés
+
+Les heures sont celles de la VM (UTC).
+
+| Cas | Action | Résultat observé |
+| --- | --- | --- |
+| Association QR | QR scanné, confirmation locale `y` | appareil `dev_c662c7a9bcb1ce6b` actif, libellé `iPhone` |
+| Déverrouillage téléphone | Face ID validé, deux Entrées | `preuve acceptée` à `21:02:15`, `grant PAM consommé une fois` à `21:02:26`, `Unlocked, exiting!` à `21:02:27` |
+| Mot de passe de secours | mot de passe correct, sans téléphone | `auth: authenticated for hyprlock-audit` à `21:09:10`, `Unlocked, exiting!` |
+| Face ID annulé | challenge émis, Face ID annulé | challenges à `21:09:48` et `21:10:09`, aucune `preuve acceptée` ; Entrée vide à `21:10:20` → `grant_not_ready` ; mot de passe à `21:10:21` → déverrouillage |
+| Grant expiré | preuve à `21:10:48`, Entrée 58 s plus tard | `grant_expired` à `21:11:46`, puis mot de passe et déverrouillage à `21:11:48` |
+| Nouvelle approbation après expiration | nouvelle preuve à `21:12:24`, Entrée à `21:12:35` | `grant PAM consommé une fois`, `Unlocked, exiting!` à `21:12:36` |
+| Rejeu | statut du grant consommé | `{"state":"grant_consumed","unlock_id":"8d1834cb7adf414898f4e83c38441b18",...}`. La même preuve n'a pas été rejouée depuis l'iPhone. |
+| Téléphone révoqué | `lmu-cli revoke --device-id dev_c662c7a9bcb1ce6b` | appareil `révoqué` ; requête HTTP → `{"authorized":false,"error":"revoked_device"}` ; l'iPhone refuse (rapport utilisateur) ; mot de passe à `21:14:15` → déverrouillage |
+| Nouvelle instance Hyprlock | relance de Hyprlock à chaque cas | nouvel enregistrement avec un nouveau `lock_id`, puis succès ou repli attendu |
+
+Extraits de journaux, sans secret :
+
+```text
+preuve acceptée ; confirmation PC attendue unlock_id=8d1834cb7adf414898f4e83c38441b18
+requête PAM refusée error="grant_expired" grant PAM expiré
+grant PAM consommé une fois unlock_id=8d1834cb7adf414898f4e83c38441b18
+auth: authenticated for hyprlock-audit
+Unlocked, exiting!
+```
+
+Le premier essai téléphone a échoué avant le correctif : l'application affichait « aucune instance de verrouillage active pour cet utilisateur ». La cause était le refus de `/proc/<pid>/exe` par Yama, décrit en section 11.4. Après le correctif, l'enregistrement et le déverrouillage ont fonctionné.
+
+### 11.4 Corrections faites pendant la validation
+
+1. **Adresse annoncée dans le QR** : ajout de `LMU_ADVERTISE_HOST`. Le QR annonce `192.168.1.17:7878` (l'hôte) et non `10.0.2.15` (l'adresse NAT de la VM). L'adresse est aussi ajoutée au SAN du certificat TLS.
+2. **Unité systemd** : ajout de `RuntimeDirectory=linux-mobile-unlock` et `ReadWritePaths=%t/linux-mobile-unlock`. Sans cela, le service ne pouvait pas créer `pam.sock` et `admin.sock` au démarrage.
+3. **Identité du processus PAM** : `process_info` lit `SO_PEERCRED`, puis `/proc/<pid>/stat` et tente `/proc/<pid>/exe`. Sous Yama `ptrace_scope=1`, `readlink` de `exe` renvoie `EACCES` quand le service n'est pas l'ancêtre de Hyprlock. Le service se replie alors sur `comm` (nom court dans `stat`). Le test `accepts_the_kernel_comm_when_exe_is_unreadable` couvre ce cas. Le contrôle `exe` reste prioritaire : si `exe` est lisible et ne correspond pas, `comm` n'est pas utilisé ; le test `rejects_a_foreign_exe_even_with_a_hyprlock_comm` le vérifie.
+4. **Journalisation** : les connexions PAM et le repli `comm` sont en `debug` ; les refus de requête PAM restent en `warn`. Les journaux ne contiennent ni mot de passe, ni secret d'association, ni clé privée.
+5. **Tests** : ajout du test de repli `comm` ; les tests ciblés du service couvrent les grants, l'expiration, la révocation et la consommation unique.
+
+Fichiers modifiés :
+
+```text
+crates/service/src/process.rs
+crates/service/src/pam.rs
+crates/service/src/config.rs
+crates/service/src/app.rs
+crates/cli/src/tls.rs
+crates/service/tests/jalon3.rs
+crates/service/tests/flow.rs
+packaging/systemd/lmu-service.service
+```
+
+### 11.5 Retrait et récupération
+
+Arrêter et retirer le service :
+
+```bash
+systemctl --user disable --now lmu-service
+rm -f "$HOME/.config/systemd/user/lmu-service.service"
+systemctl --user daemon-reload
+```
+
+Retirer le module et la pile PAM de test :
+
+```bash
+sudo rm -f /usr/local/lib/security/pam_mobileunlock.so
+sudo rm -f /etc/pam.d/hyprlock-audit
+```
+
+Vérifier que `/etc/pam.d/hyprlock` de la VM n'a pas changé :
+
+```bash
+sha256sum /etc/pam.d/hyprlock
+# attendu : f4f8c269ef8a2ad86d1ab42bb4ca7b719663e632b12ce21ac9aee19bf6e1272d
+```
+
+Revenir au snapshot pris avant PAM, VM arrêtée :
+
+```bash
+qemu-img snapshot -l ~/VMs/lmu-jalon3/lmu-jalon3.qcow2
+qemu-img snapshot -a before-pam ~/VMs/lmu-jalon3/lmu-jalon3.qcow2
+```
+
+Le retour arrière a été testé : le service, TLS et Hyprland reviennent, et `/etc/pam.d/hyprlock-audit` est absent.
+
+Pour réutiliser le téléphone révoqué, refaire une association QR avec `lmu-cli pair` et confirmer localement. Un appareil révoqué n'est jamais réactivé par une simple nouvelle proposition.
+
+### 11.6 Limites restantes
+
+- La compilation iOS n'a pas été relancée ; les actions Face ID sont rapportées par l'utilisateur.
+- Le rejeu de la même preuve depuis l'iPhone n'a pas été exécuté. L'état `grant_consumed` et les tests unitaires couvrent la consommation unique.
+- Le mot de passe de secours a été envoyé avec `wtype` dans la VM, pas avec un clavier physique. Le chemin PAM (`pam_prompt`, `PAM_AUTHTOK`, `pam_unix try_first_pass`) est le même.
+- Sous Yama, le repli sur `comm` est moins fort que `exe` : un processus du même UID peut choisir son nom. La protection reste limitée au même UID et ne couvre pas du code déjà exécuté sous cet UID.
+- Une seule instance Hyprlock par utilisateur. Le multi-session n'est pas résolu.
+- Pas de mDNS, pas de déverrouillage en arrière-plan, pas de rotation automatique de l'identité TLS.
+- L'état des grants est en mémoire : un redémarrage du service annule les challenges et les grants.
+- Le téléphone de test est laissé révoqué.

@@ -94,6 +94,21 @@ pub fn init_identity(state_dir: &Path, force: bool) -> Result<TlsIdentity, Strin
     for ip in local_ips() {
         params.subject_alt_names.push(SanType::IpAddress(ip));
     }
+    if let Ok(value) = env::var("LMU_ADVERTISE_HOST") {
+        let value = value.trim();
+        if !value.is_empty() {
+            let ip = value
+                .parse::<IpAddr>()
+                .map_err(|_| format!("LMU_ADVERTISE_HOST invalide : {value}"))?;
+            if !params
+                .subject_alt_names
+                .iter()
+                .any(|san| matches!(san, SanType::IpAddress(existing) if *existing == ip))
+            {
+                params.subject_alt_names.push(SanType::IpAddress(ip));
+            }
+        }
+    }
     params
         .subject_alt_names
         .push(SanType::DnsName("localhost".try_into().unwrap()));

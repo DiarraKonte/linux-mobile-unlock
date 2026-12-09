@@ -1,4 +1,9 @@
-use std::{env, fs, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    env, fs,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    time::Duration,
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -21,6 +26,9 @@ pub struct Config {
     /// Contient le socket d'administration local (0600).
     pub runtime_dir: PathBuf,
     pub bind: SocketAddr,
+    /// Adresse annoncée dans le QR quand elle diffère de l'adresse d'écoute
+    /// (par exemple une VM derrière NAT avec redirection de port).
+    pub advertise_host: Option<IpAddr>,
     /// Mode LAN explicite : TLS obligatoire, jamais de repli HTTP.
     pub lan: bool,
     pub tls_cert: PathBuf,
@@ -41,6 +49,16 @@ impl Config {
         let bind = bind_raw
             .parse()
             .map_err(|_| ConfigError::InvalidBind(bind_raw.clone()))?;
+        let advertise_host = match env::var("LMU_ADVERTISE_HOST") {
+            Ok(value) if value.trim().is_empty() => None,
+            Ok(value) => Some(
+                value
+                    .trim()
+                    .parse()
+                    .map_err(|_| ConfigError::InvalidAdvertiseHost(value.clone()))?,
+            ),
+            Err(_) => None,
+        };
         let lan = match env::var("LMU_LAN") {
             Ok(value) if matches!(value.as_str(), "1" | "true" | "yes") => true,
             Ok(value) if matches!(value.as_str(), "0" | "false" | "no" | "") => false,
@@ -62,6 +80,7 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(default_runtime_dir),
             bind,
+            advertise_host,
             lan,
             tls_cert,
             tls_key,
@@ -88,6 +107,15 @@ impl Config {
         if self.lan && self.bind.ip().is_unspecified() {
             return Err(ConfigError::InvalidValue(
                 "LMU_BIND doit désigner une adresse précise en mode LAN",
+            ));
+        }
+        if self.lan
+            && self
+                .advertise_host
+                .is_some_and(|host| host.is_unspecified())
+        {
+            return Err(ConfigError::InvalidValue(
+                "LMU_ADVERTISE_HOST doit désigner une adresse précise",
             ));
         }
         if self.bind.port() == 0 {
@@ -142,6 +170,8 @@ impl Config {
 pub enum ConfigError {
     #[error("LMU_BIND invalide : {0}")]
     InvalidBind(String),
+    #[error("LMU_ADVERTISE_HOST invalide : {0}")]
+    InvalidAdvertiseHost(String),
     #[error("le service doit écouter sur loopback uniquement (reçu {0})")]
     NotLoopback(SocketAddr),
     #[error("configuration invalide : {0}")]
