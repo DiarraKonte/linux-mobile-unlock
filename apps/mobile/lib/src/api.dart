@@ -114,34 +114,68 @@ class ServiceSession {
   Future<Map<String, dynamic>> challenge(
     String deviceId,
     String target,
-  ) async {
-    try {
-      return await _client.post('/v1/challenges', {
+  ) =>
+      _post('/v1/challenges', {
         'device_id': deviceId,
         'target': target,
       });
-    } on HandshakeException {
-      throw const ApiException(
-        message: 'Certificat TLS refusé : empreinte différente du PC.',
-      );
-    } on SocketException catch (error) {
-      throw ApiException(message: 'PC injoignable : ${error.message}');
-    } on TimeoutException {
-      throw const ApiException(
-        message: 'PC ne répond pas : délai réseau dépassé.',
-      );
-    }
-  }
 
   Future<Map<String, dynamic>> verify(
     String challengeId,
     String signature,
-  ) async {
-    try {
-      return await _client.post('/v1/verifications', {
+  ) =>
+      _post('/v1/verifications', {
         'challenge_id': challengeId,
         'signature': signature,
       });
+
+  Future<Map<String, dynamic>> proposePairing({
+    required String pairingId,
+    required String secret,
+    required String deviceName,
+    required String publicKey,
+    required String transcriptB64,
+    required String signature,
+  }) =>
+      _post('/v1/pairing/propose', {
+        'pairing_id': pairingId,
+        'secret': secret,
+        'device_name': deviceName,
+        'public_key': publicKey,
+        'transcript_b64': transcriptB64,
+        'signature': signature,
+      });
+
+  Future<Map<String, dynamic>> pairingStatus({
+    required String pairingId,
+    required String secret,
+  }) =>
+      _post('/v1/pairing/status', {
+        'pairing_id': pairingId,
+        'secret': secret,
+      });
+
+  Future<Map<String, dynamic>> requestUnlock(String deviceId) =>
+      _post('/v1/unlock/request', {'device_id': deviceId});
+
+  Future<Map<String, dynamic>> verifyUnlock(
+    String challengeId,
+    String signature,
+  ) =>
+      _post('/v1/unlock/verify', {
+        'challenge_id': challengeId,
+        'signature': signature,
+      });
+
+  Future<Map<String, dynamic>> unlockStatus(String unlockId) =>
+      _post('/v1/unlock/status', {'unlock_id': unlockId});
+
+  Future<Map<String, dynamic>> _post(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      return await _client.post(path, body);
     } on HandshakeException {
       throw const ApiException(
         message: 'Certificat TLS refusé : empreinte différente du PC.',

@@ -97,8 +97,9 @@ async fn handle_connection(mut stream: UnixStream, state: Arc<AppState>) -> io::
         }
     };
 
+    let user = crate::process::username_for_uid(credentials.uid());
     let response = match serde_json::from_str::<AdminRequest>(&line) {
-        Ok(request) => dispatch(&state, request),
+        Ok(request) => dispatch(&state, request, user),
         Err(error) => AdminResponse::error("invalid_request", &error.to_string()),
     };
     write_response(&mut stream, &response).await?;
@@ -137,15 +138,45 @@ async fn write_response(stream: &mut UnixStream, response: &AdminResponse) -> io
     stream.flush().await
 }
 
-fn dispatch(state: &AppState, request: AdminRequest) -> AdminResponse {
+fn dispatch(state: &AppState, request: AdminRequest, user: Option<String>) -> AdminResponse {
     match request {
         AdminRequest::List => AdminResponse::devices(state.list()),
-        AdminRequest::Enroll { public_key, label } => match state.enroll(&public_key, label) {
+        AdminRequest::Enroll { public_key, label } => {
+            let Some(user) = user else {
+                return AdminResponse::error("unknown_user", "utilisateur local introuvable");
+            };
+            match state.enroll_for_user(&public_key, label, user) {
+                Ok(device) => AdminResponse::device(device),
+                Err(error) => AdminResponse::error(error.code(), &error.to_string()),
+            }
+        }
+        AdminRequest::Revoke { device_id } => match state.revoke(&device_id) {
             Ok(device) => AdminResponse::device(device),
             Err(error) => AdminResponse::error(error.code(), &error.to_string()),
         },
-        AdminRequest::Revoke { device_id } => match state.revoke(&device_id) {
-            Ok(device) => AdminResponse::device(device),
+        AdminRequest::PairingStart => match state.start_pairing() {
+            Ok(pairing) => AdminResponse::pairing_start(pairing),
+            Err(error) => AdminResponse::error(error.code(), &error.to_string()),
+        },
+        AdminRequest::PairingPoll { pairing_id } => match state.pairing_status(&pairing_id) {
+            Ok(status) => AdminResponse::pairing_status(status.to_wire()),
+            Err(error) => AdminResponse::error(error.code(), &error.to_string()),
+        },
+        AdminRequest::PairingConfirm {
+            pairing_id,
+            device_id,
+            fingerprint,
+        } => {
+            let Some(user) = user else {
+                return AdminResponse::error("unknown_user", "utilisateur local introuvable");
+            };
+            match state.confirm_pairing(&pairing_id, &device_id, &fingerprint, user) {
+                Ok(device) => AdminResponse::device(device),
+                Err(error) => AdminResponse::error(error.code(), &error.to_string()),
+            }
+        }
+        AdminRequest::PairingDeny { pairing_id } => match state.deny_pairing(&pairing_id) {
+            Ok(status) => AdminResponse::pairing_status(status.to_wire()),
             Err(error) => AdminResponse::error(error.code(), &error.to_string()),
         },
     }

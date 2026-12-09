@@ -10,9 +10,12 @@ use axum::{
 use lmu_protocol::{
     b64_encode,
     wire::{
-        ChallengeRequest, ChallengeResponse, IdentityResponse, VerificationResponse, VerifyRequest,
+        ChallengeRequest, ChallengeResponse, IdentityResponse, PairingProposeRequest,
+        PairingStatusRequest, PairingStatusResponse, UnlockChallengeResponse, UnlockRequest,
+        UnlockStatusRequest, UnlockStatusResponse, UnlockVerifyRequest, UnlockVerifyResponse,
+        VerificationResponse, VerifyRequest,
     },
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, UNLOCK_VERSION,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -34,6 +37,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/identity", get(identity))
         .route("/v1/challenges", post(create_challenge))
         .route("/v1/verifications", post(verify))
+        .route("/v1/pairing/propose", post(propose_pairing))
+        .route("/v1/pairing/status", post(pairing_status))
+        .route("/v1/unlock/request", post(request_unlock))
+        .route("/v1/unlock/verify", post(verify_unlock))
+        .route("/v1/unlock/status", post(unlock_status))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(ConcurrencyLimitLayer::new(MAX_CONCURRENT_REQUESTS))
         .layer(TimeoutLayer::with_status_code(
@@ -54,7 +62,7 @@ async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         ok: true,
         service: "linux-mobile-unlock",
-        stage: "jalon-2",
+        stage: "jalon-3",
     })
 }
 
@@ -62,7 +70,7 @@ async fn identity(State(state): State<Arc<AppState>>) -> Json<IdentityResponse> 
     Json(IdentityResponse {
         protocol_version: PROTOCOL_VERSION,
         host_id: state.host_id_hex(),
-        stage: "jalon-2".to_owned(),
+        stage: "jalon-3".to_owned(),
     })
 }
 
@@ -96,6 +104,70 @@ async fn verify(
         device_id: authorization.device_id,
         target: authorization.target,
         decided_at: authorization.decided_at,
+    }))
+}
+
+async fn propose_pairing(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<PairingProposeRequest>,
+) -> Result<Json<PairingStatusResponse>, ApiError> {
+    Ok(Json(state.propose_pairing(request)?))
+}
+
+async fn pairing_status(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<PairingStatusRequest>,
+) -> Result<Json<PairingStatusResponse>, ApiError> {
+    Ok(Json(state.pairing_status_for_phone(
+        &request.pairing_id,
+        &request.secret,
+    )?))
+}
+
+async fn request_unlock(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<UnlockRequest>,
+) -> Result<Json<UnlockChallengeResponse>, ApiError> {
+    let issued = state.request_unlock(&request.device_id)?;
+    Ok(Json(UnlockChallengeResponse {
+        protocol_version: UNLOCK_VERSION,
+        challenge_id: issued.challenge_id,
+        transcript_b64: b64_encode(&issued.transcript),
+        host_id: state.host_id_hex(),
+        host_name: state.host_name().to_owned(),
+        device_id: issued.device_id,
+        user: issued.user,
+        lock_id: issued.lock_id,
+        boot_id: issued.boot_id,
+        issued_at: issued.issued_at,
+        expires_at: issued.expires_at,
+        signature_algorithm: "ECDSA_P256_SHA256_DER".to_owned(),
+    }))
+}
+
+async fn verify_unlock(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<UnlockVerifyRequest>,
+) -> Result<Json<UnlockVerifyResponse>, ApiError> {
+    let authorization = state.verify_unlock(&request.challenge_id, &request.signature)?;
+    Ok(Json(UnlockVerifyResponse {
+        accepted: true,
+        unlock_id: authorization.unlock_id,
+        state: "proof_accepted_waiting_pc".to_owned(),
+        confirmation_required: true,
+        expires_at: authorization.expires_at,
+    }))
+}
+
+async fn unlock_status(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<UnlockStatusRequest>,
+) -> Result<Json<UnlockStatusResponse>, ApiError> {
+    let status = state.unlock_status(&request.unlock_id)?;
+    Ok(Json(UnlockStatusResponse {
+        state: status.state.to_owned(),
+        unlock_id: request.unlock_id,
+        expires_at: status.expires_at,
     }))
 }
 

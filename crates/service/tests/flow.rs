@@ -41,8 +41,13 @@ impl Harness {
             tls_cert: directory.path().join("tls/server.crt"),
             tls_key: directory.path().join("tls/server.key"),
             challenge_ttl: ttl,
+            pairing_ttl: Duration::from_secs(120),
+            unlock_ttl: Duration::from_secs(30),
+            grant_ttl: Duration::from_secs(30),
             max_pending_challenges: max_total,
             max_pending_per_device: max_per_device,
+            max_pairing_sessions: 4,
+            host_name: "test-pc".to_owned(),
         };
         let state = Arc::new(AppState::load(&config).unwrap());
         let signing_key = generate_signing_key();
@@ -373,8 +378,13 @@ async fn local_admin_socket_enrolls_and_revokes() {
         tls_cert: directory.path().join("tls/server.crt"),
         tls_key: directory.path().join("tls/server.key"),
         challenge_ttl: Duration::from_secs(30),
+        pairing_ttl: Duration::from_secs(120),
+        unlock_ttl: Duration::from_secs(30),
+        grant_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
+        max_pairing_sessions: 4,
+        host_name: "test-pc".to_owned(),
     };
     let state = Arc::new(AppState::load(&config).unwrap());
     let app = api::router(Arc::clone(&state));
@@ -483,8 +493,13 @@ fn non_loopback_bind_is_rejected() {
         tls_cert: PathBuf::from("/tmp/inutil/server.crt"),
         tls_key: PathBuf::from("/tmp/inutil/server.key"),
         challenge_ttl: Duration::from_secs(30),
+        pairing_ttl: Duration::from_secs(120),
+        unlock_ttl: Duration::from_secs(30),
+        grant_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
+        max_pairing_sessions: 4,
+        host_name: "test-pc".to_owned(),
     };
     assert!(config.validate().is_err());
 
@@ -512,8 +527,13 @@ fn lan_mode_requires_tls_and_a_specific_address() {
         tls_cert: directory.path().join("state/tls/server.crt"),
         tls_key: directory.path().join("state/tls/server.key"),
         challenge_ttl: Duration::from_secs(30),
+        pairing_ttl: Duration::from_secs(120),
+        unlock_ttl: Duration::from_secs(30),
+        grant_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
+        max_pairing_sessions: 4,
+        host_name: "test-pc".to_owned(),
     };
     assert!(config.validate().is_err(), "0.0.0.0 interdit en LAN");
 
@@ -544,8 +564,13 @@ async fn registry_reloads_from_disk_with_the_same_identity() {
         tls_cert: directory.path().join("tls/server.crt"),
         tls_key: directory.path().join("tls/server.key"),
         challenge_ttl: Duration::from_secs(30),
+        pairing_ttl: Duration::from_secs(120),
+        unlock_ttl: Duration::from_secs(30),
+        grant_ttl: Duration::from_secs(30),
         max_pending_challenges: 8,
         max_pending_per_device: 4,
+        max_pairing_sessions: 4,
+        host_name: "test-pc".to_owned(),
     };
 
     let key = generate_signing_key();

@@ -2,7 +2,7 @@
 
 Déverrouiller une session Linux depuis un smartphone après une authentification biométrique et une vérification cryptographique locale.
 
-> **Statut : jalon 2 (LAN TLS et application iPhone) validé sur iPhone 15 par l'utilisateur.** Le workspace Rust, le mode LAN TLS et l'application Flutter/Secure Enclave sont dans le dépôt. La compilation iOS non signée réussit sur un runner macOS. L'utilisateur rapporte l'installation SideStore, l'association manuelle et les essais Face ID ; l'agent ne les a pas exécutés. Aucune session n'est encore déverrouillée : l'intégration PAM/Hyprlock est le jalon 3.
+> **Statut : jalon 3 écrit, non validé sur Hyprlock réel.** Le jalon 2 (LAN TLS et application iPhone) a été validé sur iPhone 15 par l'utilisateur. Le jalon 3 ajoute l'association par QR, la liste persistante des PC, un module PAM et des grants à usage unique. Les tests Rust et Dart passent ; la compilation iOS et le déverrouillage Hyprlock réel restent à exécuter. L'utilisateur rapporte les essais iPhone du jalon 2 ; l'agent ne les a pas observés.
 
 ## Objectif
 
@@ -30,7 +30,7 @@ Android fait partie de la vision du produit, mais la première validation cible 
 
 - **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés lors de sa validation ; aucun accès PAM ni Hyprlock.
 - **Jalon 2 — validé sur iPhone 15 par l'utilisateur** : mode LAN TLS explicite, certificat auto-signé épinglé par SHA-256, application Flutter, clé Secure Enclave protégée par Face ID, validation du transcript avant signature, vecteurs Rust/Swift/Dart et workflow macOS. 40 tests Rust, 5 tests Flutter, vecteurs Swift et compilation iOS release non signée réussis. L'utilisateur rapporte l'installation SideStore, l'association manuelle, l'autorisation après Face ID, le refus après annulation et le refus quand le service est arrêté. Ces essais matériels n'ont pas été exécutés par l'agent.
-- **Jalon 3 — à faire** : module PAM lié à l'utilisateur et à l'instance de verrouillage, tests en VM.
+- **Jalon 3 — code écrit, validation Hyprlock à faire** : association par QR avec confirmation locale, PC mémorisé dans l'application, module PAM `pam_mobileunlock.so`, socket Unix avec `SO_PEERCRED`, grants courts liés à l'utilisateur et à l'instance Hyprlock, consommation unique, révocation. Tests Rust et Dart réussis ; aucun déverrouillage Hyprlock réel observé. Procédure VM dans [docs/004-jalon-3-qr-hyprlock.md](docs/004-jalon-3-qr-hyprlock.md).
 
 Le mode par défaut reste **loopback HTTP**. Un mode LAN explicite (`LMU_LAN=1`) impose TLS et une empreinte épinglée, sans repli HTTP. L'autorisation produite reste une **autorisation de test** : elle ne déverrouille rien. Commandes et limites dans [docs/003-jalon-2-iphone-tls.md](docs/003-jalon-2-iphone-tls.md).
 
@@ -62,10 +62,12 @@ Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin
 - [Audit de faisabilité — déverrouillage de Hyprlock par preuve cryptographique](docs/001-audit-faisabilite-hyprlock.md) : état vérifié de l'intégration PAM/Hyprlock, points d'intégration et privilèges, risques, architecture recommandée et plan de validation sans modifier la configuration PAM principale.
 - [Jalon 1 — protocole d'authentification locale](docs/002-protocole-jalon-1.md) : format binaire signé, API, administration locale, commandes de démonstration et résultats des tests.
 - [Jalon 2 — iPhone, Secure Enclave et LAN TLS](docs/003-jalon-2-iphone-tls.md) : épinglage du certificat, commandes TLS, application Flutter, politique biométrique, vecteurs communs, workflow iOS et procédure SideStore.
+- [Jalon 3 — association QR et déverrouillage Hyprlock](docs/004-jalon-3-qr-hyprlock.md) : format du QR, commandes d'association, module PAM, grants, unité systemd, procédure de validation en VM et limites.
 
 ## Prochaines étapes
 
-1. Figer le modèle de menaces du jalon 2 et couvrir les cas matériels restants (rotation de clé, changement de biométries, empreinte TLS erronée).
-2. Concevoir le module PAM du jalon 3 dans une VM isolée, sans toucher à la configuration PAM principale.
+1. Valider le jalon 3 dans une VM avec Hyprlock et le module PAM, sans toucher à la configuration PAM principale.
+2. Essayer le parcours QR et le déverrouillage sur l'iPhone 15, puis documenter les résultats observés.
+3. Figer le modèle de menaces et couvrir les cas matériels restants (rotation de clé, changement de biométries, empreinte TLS erronée).
 
 Les contributions, instructions d'installation et procédures de publication seront ajoutées lorsque ces décisions seront validées. Pour le moment, ce README décrit la cible et l'état du projet ; il ne constitue pas un guide d'installation.

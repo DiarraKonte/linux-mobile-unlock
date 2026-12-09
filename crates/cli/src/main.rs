@@ -4,10 +4,12 @@ mod tls;
 
 use std::{
     env, fs,
+    io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use clap::{Parser, Subcommand};
@@ -19,6 +21,7 @@ use lmu_protocol::{
     },
     Transcript,
 };
+use qrcode::{render::unicode, QrCode};
 
 use identity::{create_identity, load_identity};
 
@@ -26,7 +29,7 @@ use identity::{create_identity, load_identity};
 #[command(
     name = "lmu-cli",
     version,
-    about = "Téléphone simulé du jalon 1 — autorisation de test, aucun déverrouillage réel"
+    about = "Association QR et diagnostic local — le déverrouillage réel passe par PAM"
 )]
 struct Cli {
     #[arg(long, global = true, env = "LMU_STATE_DIR", value_name = "DIR")]
@@ -105,6 +108,12 @@ enum Command {
         public_key: String,
         #[arg(long)]
         label: Option<String>,
+    },
+    /// Ouvre une association temporaire et affiche un QR code local
+    Pair {
+        /// Affiche le QR puis quitte sans attendre le téléphone
+        #[arg(long)]
+        no_wait: bool,
     },
 }
 
@@ -497,7 +506,161 @@ fn run(cli: Cli) -> Result<(), CliError> {
             println!("Aucune clé privée n'a été demandée ni transmise.");
             Ok(())
         }
+
+        Command::Pair { no_wait } => pair(&runtime_dir, no_wait),
     }
+}
+
+fn pair(runtime_dir: &Path, no_wait: bool) -> Result<(), CliError> {
+    let reply =
+        api::admin_call(runtime_dir, &AdminRequest::PairingStart).map_err(CliError::Error)?;
+    if !reply.ok {
+        return Err(CliError::Error(admin_error(&reply)));
+    }
+    let pairing = reply
+        .pairing
+        .ok_or_else(|| CliError::Error("réponse admin sans session d'association".to_owned()))?;
+    let uri = pairing_uri(&pairing)?;
+    let qr = QrCode::new(uri.as_bytes())
+        .map_err(|error| CliError::Error(format!("QR code impossible : {error}")))?;
+    let rendered = qr.render::<unicode::Dense1x2>().build();
+
+    println!("Association temporaire ouverte par commande locale");
+    println!(
+        "  PC         : {} ({}:{})",
+        pairing.host_name, pairing.host, pairing.port
+    );
+    println!("  empreinte  : {}", pairing.fingerprint);
+    println!("  expiration : {} (Unix)", pairing.expires_at);
+    println!();
+    println!("Scannez ce QR avec l'application. Le secret reste dans le QR.");
+    println!("{rendered}");
+    println!();
+    if no_wait {
+        println!("Association laissée ouverte jusqu'à expiration (mode --no-wait).");
+        return Ok(());
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut announced = false;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(CliError::Error(
+                "délai d'attente dépassé ; l'association expire côté service".to_owned(),
+            ));
+        }
+        let reply = api::admin_call(
+            runtime_dir,
+            &AdminRequest::PairingPoll {
+                pairing_id: pairing.pairing_id.clone(),
+            },
+        )
+        .map_err(CliError::Error)?;
+        if !reply.ok {
+            return Err(CliError::Error(admin_error(&reply)));
+        }
+        let status = reply
+            .pairing_status
+            .ok_or_else(|| CliError::Error("réponse admin sans état d'association".to_owned()))?;
+        match status.state.as_str() {
+            "waiting" => {
+                if !announced {
+                    println!("En attente du téléphone…");
+                    announced = true;
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+            "pending_confirmation" => {
+                let proposal = status.proposal.as_ref().ok_or_else(|| {
+                    CliError::Error("proposition d'association absente".to_owned())
+                })?;
+                println!();
+                println!("Appareil proposé");
+                println!("  nom        : {}", proposal.device_name);
+                println!("  appareil   : {}", proposal.device_id);
+                println!("  empreinte  : {}", proposal.fingerprint);
+                println!(
+                    "  clé publique (préfixe) : {}…",
+                    prefix(&proposal.public_key, 16)
+                );
+                println!();
+                println!(
+                    "Ces informations ne prouvent pas seules l'identité. La confiance vient du QR et de cette confirmation locale."
+                );
+                print!("Confirmer l'association ? [y/N] ");
+                std::io::stdout().flush().ok();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer).map_err(|error| {
+                    CliError::Error(format!("lecture de la confirmation : {error}"))
+                })?;
+                if matches!(
+                    answer.trim().to_ascii_lowercase().as_str(),
+                    "y" | "yes" | "o" | "oui"
+                ) {
+                    let reply = api::admin_call(
+                        runtime_dir,
+                        &AdminRequest::PairingConfirm {
+                            pairing_id: pairing.pairing_id.clone(),
+                            device_id: proposal.device_id.clone(),
+                            fingerprint: proposal.fingerprint.clone(),
+                        },
+                    )
+                    .map_err(CliError::Error)?;
+                    let device = device_from(reply)?;
+                    println!();
+                    println!("Association confirmée localement");
+                    println!("  appareil : {}", device.device_id);
+                    println!("  libellé  : {}", device.label.as_deref().unwrap_or("-"));
+                    println!("  empreinte: {}", device.fingerprint);
+                    return Ok(());
+                }
+                let reply = api::admin_call(
+                    runtime_dir,
+                    &AdminRequest::PairingDeny {
+                        pairing_id: pairing.pairing_id.clone(),
+                    },
+                )
+                .map_err(CliError::Error)?;
+                if !reply.ok {
+                    return Err(CliError::Error(admin_error(&reply)));
+                }
+                println!("Association refusée localement.");
+                return Err(CliError::Refused);
+            }
+            "confirmed" => {
+                println!("Association déjà confirmée.");
+                return Ok(());
+            }
+            "refused" => {
+                println!("Association refusée.");
+                return Err(CliError::Refused);
+            }
+            "expired" => {
+                println!("Association expirée.");
+                return Err(CliError::Error("association expirée".to_owned()));
+            }
+            other => {
+                return Err(CliError::Error(format!(
+                    "état d'association inattendu : {other}"
+                )))
+            }
+        }
+    }
+}
+
+fn pairing_uri(pairing: &lmu_protocol::wire::PairingStartInfo) -> Result<String, CliError> {
+    let mut url = url::Url::parse("lmu://pair")
+        .map_err(|error| CliError::Error(format!("URI d'association invalide : {error}")))?;
+    url.query_pairs_mut()
+        .append_pair("v", "1")
+        .append_pair("host", &pairing.host)
+        .append_pair("port", &pairing.port.to_string())
+        .append_pair("host_id", &pairing.host_id)
+        .append_pair("fp", &pairing.fingerprint)
+        .append_pair("name", &pairing.host_name)
+        .append_pair("pairing_id", &pairing.pairing_id)
+        .append_pair("secret", &pairing.secret);
+    Ok(url.to_string())
 }
 
 fn configured_port() -> u16 {

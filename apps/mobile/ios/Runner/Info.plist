@@ -25,7 +25,9 @@
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Face ID autorise la signature d'un challenge de déverrouillage de test.</string>
+	<string>Face ID autorise la signature d'une preuve de déverrouillage.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>La caméra lit le QR code d'association affiché par lmu-cli pair. Aucune image n'est enregistrée.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>L'application contacte le service Linux Mobile Unlock sur votre réseau local.</string>
 	<key>NSAppTransportSecurity</key>
