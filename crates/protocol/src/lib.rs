@@ -25,8 +25,8 @@ pub use crypto::{
 pub use encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
 pub use pairing::{
     decode_pairing_id, decode_pairing_secret, pairing_secret_hash, random_pairing_id,
-    random_pairing_secret, valid_device_name, valid_pairing_id, valid_pairing_secret,
-    PairingTranscript, PAIRING_ID_LEN, PAIRING_SECRET_LEN, PAIRING_VERSION,
+    random_pairing_secret, valid_device_name, PairingTranscript, PAIRING_ID_LEN,
+    PAIRING_SECRET_LEN, PAIRING_VERSION,
 };
 pub use transcript::{
     valid_device_id, valid_target, Purpose, Transcript, HOST_ID_LEN, MAX_ID_LEN,

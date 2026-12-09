@@ -159,7 +159,7 @@ Une adresse IP mémorisée suffit. Si l'adresse change, l'application affiche un
 
 ### 3.5 Tests de l'étape A
 
-- `apps/mobile/test/pairing_test.dart` : QR valide, version inconnue, empreinte invalide, secret trop court, adresse vide, encodage du transcript, persistance et remplacement d'un PC.
+- `apps/mobile/test/pairing_test.dart` : QR valide, version inconnue, empreinte invalide, secret trop court, adresse vide, encodage du transcript, persistance, remplacement d'un PC et entrée de stockage corrompue.
 - `crates/service/tests/jalon3.rs` : proposition valide, double proposition, secret faux, preuve de possession invalide, refus local, appareil révoqué, deux propositions concurrentes, expiration.
 - `crates/service/src/pairing.rs` : expiration d'une session en attente, refus local, confirmation liée à la clé.
 - `apps/mobile/test/pinned_tls_test.dart` : le client Dart accepte la bonne empreinte et refuse l'autre.
@@ -209,7 +209,7 @@ Le service ne fait pas confiance au PID déclaré : il lit `SO_PEERCRED`, puis `
 Fichier : `crates/pam/src/lib.rs`. Le module :
 
 1. lit `PAM_USER` et `PAM_SERVICE` ;
-2. refuse un service différent de `hyprlock-audit` (ou de `LMU_PAM_SERVICE`) ;
+2. refuse un service différent de `hyprlock-audit` ;
 3. demande l'enregistrement de l'instance au service ;
 4. appelle `pam_prompt` une fois : « approuvez sur l'iPhone puis appuyez sur Entrée ; sinon tapez votre mot de passe » ;
 5. après l'Entrée, demande la consommation du grant ;
@@ -273,7 +273,7 @@ label {
 }
 ```
 
-Le nom `hyprlock-audit` doit correspondre au fichier `/etc/pam.d/hyprlock-audit` et à `PAM_SERVICE`. Si Hyprlock utilise un autre nom, définir `LMU_PAM_SERVICE` dans son environnement ou modifier la constante du module.
+Le nom `hyprlock-audit` doit correspondre au fichier `/etc/pam.d/hyprlock-audit` et à `PAM_SERVICE`. Si Hyprlock utilise un autre nom, modifier la constante du module et celle du service ensemble.
 
 ## 5. Procédure de validation dans une VM
 
@@ -509,7 +509,7 @@ cargo fmt --check                                      → exit 0
 cargo clippy --workspace --all-targets -- -D warnings  → exit 0
 cargo test --workspace                                 → 75 tests, 0 échec
 cd apps/mobile && flutter analyze                      → No issues found
-cd apps/mobile && flutter test                         → 12 tests, 0 échec
+cd apps/mobile && flutter test                         → 13 tests, 0 échec
 ```
 
 Détail des tests Rust :

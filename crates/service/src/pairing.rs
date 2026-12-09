@@ -38,13 +38,11 @@ pub struct PairingProposal {
     pub device_name: String,
     pub fingerprint: String,
     pub public_key: String,
-    pub transcript: Vec<u8>,
     pub expires_at: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct PairingSession {
-    pub pairing_id: String,
     pub secret_hash: [u8; 32],
     pub deadline: Instant,
     pub expires_at: u64,
@@ -103,9 +101,8 @@ impl PairingStore {
             return Err(ServiceError::TooManyPairings);
         }
         self.sessions.insert(
-            pairing_id.clone(),
+            pairing_id,
             PairingSession {
-                pairing_id,
                 secret_hash,
                 deadline,
                 expires_at,
@@ -119,12 +116,8 @@ impl PairingStore {
 
     pub fn status(&mut self, pairing_id: &str, now: Instant) -> Option<PairingStatusView> {
         let session = self.sessions.get_mut(pairing_id)?;
-        if now >= session.deadline
-            && matches!(session.state, PairingState::Waiting | PairingState::Pending)
-        {
-            session.state = PairingState::Expired;
-        }
-        Some(view(session))
+        expire_if_needed(session, now);
+        Some(view(pairing_id, session))
     }
 
     pub fn status_for_secret(
@@ -140,12 +133,8 @@ impl PairingStore {
         if !same_secret(&session.secret_hash, secret_hash) {
             return Err(ServiceError::PairingSecretMismatch);
         }
-        if now >= session.deadline
-            && matches!(session.state, PairingState::Waiting | PairingState::Pending)
-        {
-            session.state = PairingState::Expired;
-        }
-        Ok(view(session))
+        expire_if_needed(session, now);
+        Ok(view(pairing_id, session))
     }
 
     pub fn propose(
@@ -159,20 +148,23 @@ impl PairingStore {
             .sessions
             .get_mut(pairing_id)
             .ok_or(ServiceError::PairingNotFound)?;
-        if now >= session.deadline {
-            session.state = PairingState::Expired;
-            return Err(ServiceError::PairingExpired);
-        }
         if !same_secret(&session.secret_hash, secret_hash) {
             return Err(ServiceError::PairingSecretMismatch);
+        }
+        expire_if_needed(session, now);
+        if session.state == PairingState::Expired {
+            return Err(ServiceError::PairingExpired);
         }
         if session.state != PairingState::Waiting {
             return Err(ServiceError::PairingAlreadyUsed);
         }
         session.state = PairingState::Pending;
         session.proposal = Some(proposal);
-        info!(pairing_id = %session.pairing_id, "proposition d'association en attente de confirmation locale");
-        Ok(view(session))
+        info!(
+            pairing_id,
+            "proposition d'association en attente de confirmation locale"
+        );
+        Ok(view(pairing_id, session))
     }
 
     pub fn confirm(
@@ -187,8 +179,8 @@ impl PairingStore {
             .sessions
             .get_mut(pairing_id)
             .ok_or(ServiceError::PairingNotFound)?;
-        if now >= session.deadline {
-            session.state = PairingState::Expired;
+        expire_if_needed(session, now);
+        if session.state == PairingState::Expired {
             return Err(ServiceError::PairingExpired);
         }
         if session.state != PairingState::Pending {
@@ -203,8 +195,8 @@ impl PairingStore {
         }
         session.state = PairingState::Confirmed;
         session.device = Some(device);
-        info!(pairing_id = %session.pairing_id, device_id = %device_id, "association confirmée localement");
-        Ok(view(session))
+        info!(pairing_id, device_id, "association confirmée localement");
+        Ok(view(pairing_id, session))
     }
 
     pub fn deny(
@@ -216,32 +208,38 @@ impl PairingStore {
             .sessions
             .get_mut(pairing_id)
             .ok_or(ServiceError::PairingNotFound)?;
-        if now >= session.deadline {
-            session.state = PairingState::Expired;
+        expire_if_needed(session, now);
+        if session.state == PairingState::Expired {
             return Err(ServiceError::PairingExpired);
         }
-        if session.state == PairingState::Confirmed {
-            return Err(ServiceError::PairingAlreadyUsed);
+        if session.state != PairingState::Pending {
+            return Err(ServiceError::PairingNotPending);
         }
         session.state = PairingState::Refused;
-        info!(pairing_id = %session.pairing_id, "association refusée localement");
-        Ok(view(session))
+        info!(pairing_id, "association refusée localement");
+        Ok(view(pairing_id, session))
     }
 
     fn prune(&mut self, now: Instant) {
         self.sessions.retain(|_, session| {
-            if now >= session.deadline {
-                session.state = PairingState::Expired;
-            }
+            expire_if_needed(session, now);
             now < session.deadline + EXPIRED_RETENTION
         });
     }
 }
 
-fn view(session: &PairingSession) -> PairingStatusView {
+fn expire_if_needed(session: &mut PairingSession, now: Instant) {
+    if now >= session.deadline
+        && matches!(session.state, PairingState::Waiting | PairingState::Pending)
+    {
+        session.state = PairingState::Expired;
+    }
+}
+
+fn view(pairing_id: &str, session: &PairingSession) -> PairingStatusView {
     PairingStatusView {
         state: session.state.clone(),
-        pairing_id: session.pairing_id.clone(),
+        pairing_id: pairing_id.to_owned(),
         expires_at: session.expires_at,
         proposal: session
             .proposal
@@ -275,7 +273,6 @@ mod tests {
             device_name: "iPhone 15".to_owned(),
             fingerprint: "aa:bb".to_owned(),
             public_key: "pk".to_owned(),
-            transcript: vec![1, 2, 3],
             expires_at: 1_700_000_120,
         }
     }
@@ -342,6 +339,15 @@ mod tests {
             store.status("pair", now).unwrap().state,
             PairingState::Confirmed
         );
+        // Une confirmation reste visible après l'échéance de la session :
+        // le téléphone peut interroger le résultat un peu plus tard.
+        assert_eq!(
+            store
+                .status("pair", now + Duration::from_secs(31))
+                .unwrap()
+                .state,
+            PairingState::Confirmed
+        );
     }
 
     #[test]
@@ -365,6 +371,21 @@ mod tests {
                 .state,
             PairingState::Expired
         );
+
+        let mut waiting = PairingStore::new(4);
+        waiting
+            .insert(
+                "pair".to_owned(),
+                [7u8; 32],
+                now + Duration::from_secs(30),
+                100,
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            waiting.deny("pair", now),
+            Err(ServiceError::PairingNotPending)
+        ));
 
         let mut store = PairingStore::new(4);
         store

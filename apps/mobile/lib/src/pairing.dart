@@ -59,7 +59,7 @@ class PairingQr {
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(fingerprint)) {
       throw const ProtocolException('empreinte TLS invalide dans le QR');
     }
-    if (name.isEmpty || name.length > 64) {
+    if (name.isEmpty || utf8.encode(name).length > 64) {
       throw const ProtocolException('nom du PC invalide dans le QR');
     }
     if (decodeBase64Url(pairingId).length != 16) {
@@ -185,12 +185,25 @@ class PairedPc {
         pairedAt is! int) {
       throw const ProtocolException('PC mémorisé invalide');
     }
+    final normalizedHost = host.trim();
+    final normalizedHostId = normalizeHex(hostId);
+    final normalizedFingerprint = normalizeHex(fingerprint);
+    if (name.isEmpty ||
+        utf8.encode(name).length > 64 ||
+        normalizedHost.isEmpty ||
+        normalizedHost.contains('://') ||
+        port < 1 ||
+        port > 65535 ||
+        !RegExp(r'^[0-9a-f]{32}$').hasMatch(normalizedHostId) ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(normalizedFingerprint)) {
+      throw const ProtocolException('PC mémorisé invalide');
+    }
     return PairedPc(
       name: name,
-      host: host,
+      host: normalizedHost,
       port: port,
-      hostId: normalizeHex(hostId),
-      fingerprint: normalizeHex(fingerprint),
+      hostId: normalizedHostId,
+      fingerprint: normalizedFingerprint,
       pairedAt: pairedAt,
     );
   }
@@ -206,10 +219,16 @@ class PairedPcStore {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <PairedPc>[];
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map(PairedPc.fromJson)
-          .toList(growable: false);
+      final pcs = <PairedPc>[];
+      for (final item in decoded) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          pcs.add(PairedPc.fromJson(item));
+        } on ProtocolException {
+          // Ignore une entrée corrompue, sans perdre les autres PC.
+        }
+      }
+      return pcs;
     } on FormatException {
       return <PairedPc>[];
     }

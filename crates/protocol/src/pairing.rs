@@ -164,16 +164,6 @@ pub fn valid_device_name(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-/// Le QR contient un secret de 32 octets. Cette fonction vérifie seulement
-/// la forme, pas la validité côté service.
-pub fn valid_pairing_secret(value: &str) -> bool {
-    decode_pairing_secret(value).is_ok()
-}
-
-pub fn valid_pairing_id(value: &str) -> bool {
-    decode_pairing_id(value).is_ok()
-}
-
 /// Nonce d'association : 16 octets, encodé en base64url.
 pub fn random_pairing_id() -> [u8; PAIRING_ID_LEN] {
     crate::random_bytes()

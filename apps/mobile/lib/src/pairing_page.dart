@@ -43,16 +43,16 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _onDetect(BarcodeCapture capture) async {
     if (_busy || _qr != null || _handlingScan) return;
     _handlingScan = true;
-    String? raw;
-    for (final barcode in capture.barcodes) {
-      final value = barcode.rawValue;
-      if (value != null && value.isNotEmpty) {
-        raw = value;
-        break;
-      }
-    }
-    if (raw == null) return;
     try {
+      String? raw;
+      for (final barcode in capture.barcodes) {
+        final value = barcode.rawValue;
+        if (value != null && value.isNotEmpty) {
+          raw = value;
+          break;
+        }
+      }
+      if (raw == null) return;
       final qr = PairingQr.parse(raw);
       await _controller.stop();
       if (!mounted) return;
@@ -95,13 +95,14 @@ class _PairingPageState extends State<PairingPage> {
       _status = 'Préparation de la preuve de possession…';
     });
 
+    const deviceName = 'iPhone';
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final transcript = PairingTranscript(
-      hostId: Uint8List.fromList(hexDecode(qr.hostId)),
+      hostId: hexDecode(qr.hostId),
       pairingId: qr.pairingIdBytes,
       secretHash: pairingSecretHash(qr.secretBytes),
       publicKey: decodeBase64Url(widget.publicKey),
-      deviceName: 'iPhone',
+      deviceName: deviceName,
       issuedAt: now,
       expiresAt: now + 120,
     );
@@ -121,7 +122,7 @@ class _PairingPageState extends State<PairingPage> {
       await session.proposePairing(
         pairingId: qr.pairingId,
         secret: qr.secret,
-        deviceName: 'iPhone',
+        deviceName: deviceName,
         publicKey: widget.publicKey,
         transcriptB64: encodeBase64Url(bytes),
         signature: signature,
@@ -173,29 +174,16 @@ class _PairingPageState extends State<PairingPage> {
         _busy = false;
         _status = 'Face ID annulé. Aucune proposition envoyée.';
       });
-    } on ProtocolException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = error.message;
-      });
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = error.message;
-      });
-    } on SecureKeyException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = error.message;
-      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = 'Erreur inattendue : $error';
+        _error = switch (error) {
+          ProtocolException(:final message) => message,
+          ApiException(:final message) => message,
+          SecureKeyException(:final message) => message,
+          _ => 'Erreur inattendue : $error',
+        };
       });
     } finally {
       session.close();

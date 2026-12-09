@@ -132,4 +132,24 @@ void main() {
     expect(remaining.length, 1);
     expect(remaining.single.name, 'Portable');
   });
+
+  test('ignores a corrupt stored PC and keeps valid entries', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'paired_pcs_v1': jsonEncode(<Object>[
+        <String, Object>{
+          'name': 'Bureau',
+          'host': '192.168.1.10',
+          'port': 7878,
+          'host_id': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          'fingerprint':
+              'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          'paired_at': 100,
+        },
+        <String, Object>{'name': 'entrée incomplète'},
+      ]),
+    });
+    final loaded = await PairedPcStore().load();
+    expect(loaded.length, 1);
+    expect(loaded.single.name, 'Bureau');
+  });
 }

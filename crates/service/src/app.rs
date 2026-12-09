@@ -277,7 +277,6 @@ impl AppState {
             device_name: request.device_name,
             fingerprint,
             public_key: request.public_key,
-            transcript: transcript_bytes,
             expires_at: parsed.expires_at,
         };
         let view = self

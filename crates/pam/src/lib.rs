@@ -53,15 +53,10 @@ fn socket_path_for(uid: u32, xdg_runtime: Option<&OsStr>) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/linux-mobile-unlock/pam.sock"))
 }
 
-#[allow(dead_code)]
+#[cfg(not(test))]
 fn socket_path() -> PathBuf {
     let uid = unsafe { libc::geteuid() };
     socket_path_for(uid, std::env::var_os("XDG_RUNTIME_DIR").as_deref())
-}
-
-#[allow(dead_code)]
-fn expected_service() -> String {
-    std::env::var("LMU_PAM_SERVICE").unwrap_or_else(|_| DEFAULT_SERVICE.to_owned())
 }
 
 fn request(stream: &mut UnixStream, value: serde_json::Value) -> Option<PamResponse> {
@@ -109,12 +104,12 @@ fn consume_at(path: &Path, lock_id: &str) -> bool {
     response.ok && response.consumed == Some(true)
 }
 
-#[allow(dead_code)]
+#[cfg(not(test))]
 fn register(user: &str, service: &str) -> Option<String> {
     register_at(&socket_path(), user, service)
 }
 
-#[allow(dead_code)]
+#[cfg(not(test))]
 fn consume(lock_id: &str) -> bool {
     consume_at(&socket_path(), lock_id)
 }
@@ -173,15 +168,14 @@ mod ffi {
         Some(value)
     }
 
-    fn set_authtok(pamh: *mut PamHandle, password: &str) -> bool {
+    fn set_authtok(pamh: *mut PamHandle, password: &str) {
         if password.len() > MAX_PASSWORD {
-            return false;
+            return;
         }
         let Ok(password) = CString::new(password) else {
-            return false;
+            return;
         };
-        let code = unsafe { pam_set_item(pamh, PAM_AUTHTOK, password.as_ptr() as *const c_void) };
-        code == PAM_SUCCESS
+        let _ = unsafe { pam_set_item(pamh, PAM_AUTHTOK, password.as_ptr() as *const c_void) };
     }
 
     fn authenticate(pamh: *mut PamHandle) -> bool {
@@ -194,7 +188,7 @@ mod ffi {
         let Some(service) = item_string(pamh, PAM_SERVICE) else {
             return false;
         };
-        if service != expected_service() {
+        if service != DEFAULT_SERVICE {
             return false;
         }
         let Some(lock_id) = register(&user, &service) else {
@@ -211,7 +205,7 @@ mod ffi {
         if !input.is_empty() {
             // pam_unix try_first_pass réutilise ce mot de passe. Il n'est
             // jamais envoyé au service ni journalisé.
-            let _ = set_authtok(pamh, &input);
+            set_authtok(pamh, &input);
         }
         false
     }

@@ -21,7 +21,8 @@ use crate::{process, AppState};
 
 const MAX_PAM_LINE: usize = 4096;
 const PAM_TIMEOUT: Duration = Duration::from_secs(2);
-const PAM_SERVICE: &str = "hyprlock-audit";
+/// Doit correspondre à `DEFAULT_SERVICE` dans `crates/pam/src/lib.rs`.
+const EXPECTED_SERVICE: &str = "hyprlock-audit";
 
 pub async fn serve(state: Arc<AppState>, path: PathBuf) -> io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -63,52 +64,23 @@ async fn handle_connection(mut stream: UnixStream, state: Arc<AppState>) -> io::
     let credentials = stream.peer_cred()?;
     let service_uid = unsafe { libc::geteuid() };
     if credentials.uid() != service_uid {
-        let _ = write_response(
-            &mut stream,
-            &PamResponse::error("forbidden", "UID différent du service"),
-        )
-        .await;
-        return Ok(());
+        return reject(stream, "forbidden", "UID différent du service").await;
     }
     let Some(pid) = credentials.pid() else {
-        let _ = write_response(
-            &mut stream,
-            &PamResponse::error("no_peer_pid", "PID du pair indisponible"),
-        )
-        .await;
-        return Ok(());
+        return reject(stream, "no_peer_pid", "PID du pair indisponible").await;
     };
     let Ok(pid) = u32::try_from(pid) else {
-        let _ = write_response(
-            &mut stream,
-            &PamResponse::error("bad_peer_pid", "PID du pair invalide"),
-        )
-        .await;
-        return Ok(());
+        return reject(stream, "bad_peer_pid", "PID du pair invalide").await;
     };
 
     let line = match tokio::time::timeout(PAM_TIMEOUT, read_line(&mut stream)).await {
         Ok(Ok(Some(line))) => line,
         Ok(Ok(None)) => return Ok(()),
         Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
-            write_response(
-                &mut stream,
-                &PamResponse::error("too_large", "ligne PAM incomplète ou trop longue"),
-            )
-            .await?;
-            stream.shutdown().await?;
-            return Ok(());
+            return reject(stream, "too_large", "ligne PAM incomplète ou trop longue").await;
         }
         Ok(Err(error)) => return Err(error),
-        Err(_) => {
-            write_response(
-                &mut stream,
-                &PamResponse::error("timeout", "requête PAM trop lente"),
-            )
-            .await?;
-            stream.shutdown().await?;
-            return Ok(());
-        }
+        Err(_) => return reject(stream, "timeout", "requête PAM trop lente").await,
     };
 
     let response = match serde_json::from_str::<PamRequest>(&line) {
@@ -123,19 +95,13 @@ async fn handle_connection(mut stream: UnixStream, state: Arc<AppState>) -> io::
 fn dispatch(state: &AppState, request: PamRequest, pid: u32, uid: u32) -> PamResponse {
     match request {
         PamRequest::Register { user, service } => {
-            if service != PAM_SERVICE {
+            if service != EXPECTED_SERVICE {
                 return PamResponse::error("wrong_service", "service PAM inattendu");
             }
-            let info = match process::process_info(pid) {
+            let info = match peer_hyprlock(pid, uid) {
                 Ok(info) => info,
-                Err(error) => return PamResponse::error(error.code(), &error.to_string()),
+                Err(response) => return response,
             };
-            if !info.is_hyprlock() {
-                return PamResponse::error("not_hyprlock", "le pair n'est pas Hyprlock");
-            }
-            if info.uid != uid {
-                return PamResponse::error("uid_mismatch", "UID du processus incohérent");
-            }
             if process::uid_for_user(&user) != Some(uid) {
                 return PamResponse::error("wrong_user", "utilisateur différent du processus");
             }
@@ -145,19 +111,34 @@ fn dispatch(state: &AppState, request: PamRequest, pid: u32, uid: u32) -> PamRes
             }
         }
         PamRequest::Consume { lock_id } => {
-            let info = match process::process_info(pid) {
+            let info = match peer_hyprlock(pid, uid) {
                 Ok(info) => info,
-                Err(error) => return PamResponse::error(error.code(), &error.to_string()),
+                Err(response) => return response,
             };
-            if !info.is_hyprlock() {
-                return PamResponse::error("not_hyprlock", "le pair n'est pas Hyprlock");
-            }
             match state.consume_grant(&lock_id, info.pid, info.starttime, uid) {
                 Ok(_) => PamResponse::consumed(),
                 Err(error) => PamResponse::error(error.code(), &error.to_string()),
             }
         }
     }
+}
+
+fn peer_hyprlock(pid: u32, uid: u32) -> Result<process::ProcessInfo, PamResponse> {
+    let info = process::process_info(pid)
+        .map_err(|error| PamResponse::error(error.code(), &error.to_string()))?;
+    if !info.is_hyprlock() {
+        return Err(PamResponse::error(
+            "not_hyprlock",
+            "le pair n'est pas Hyprlock",
+        ));
+    }
+    if info.uid != uid {
+        return Err(PamResponse::error(
+            "uid_mismatch",
+            "UID du processus incohérent",
+        ));
+    }
+    Ok(info)
 }
 
 async fn read_line(stream: &mut UnixStream) -> io::Result<Option<String>> {
@@ -189,4 +170,9 @@ async fn write_response(stream: &mut UnixStream, response: &PamResponse) -> io::
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
     stream.flush().await
+}
+
+async fn reject(mut stream: UnixStream, code: &str, message: &str) -> io::Result<()> {
+    write_response(&mut stream, &PamResponse::error(code, message)).await?;
+    stream.shutdown().await
 }
