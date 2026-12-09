@@ -32,5 +32,5 @@ La procédure de compilation, l'artefact non signé et l'installation avec
 SideStore sont décrits dans
 [`docs/003-jalon-2-iphone-tls.md`](../../docs/003-jalon-2-iphone-tls.md).
 
-L'installation et l'essai sur un iPhone 15 n'ont pas été exécutés dans cette
-tâche.
+L'installation SideStore et les essais Face ID sur un iPhone 15 ont été
+rapportés par l'utilisateur. L'agent ne les a pas exécutés ni observés.

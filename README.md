@@ -2,7 +2,7 @@
 
 Déverrouiller une session Linux depuis un smartphone après une authentification biométrique et une vérification cryptographique locale.
 
-> **Statut : jalon 2 (LAN TLS et application iPhone) en cours de validation.** Le workspace Rust, le mode LAN TLS et l'application Flutter/Secure Enclave sont dans le dépôt. La compilation iOS est préparée sur un runner macOS ; l'installation SideStore et l'essai sur un iPhone 15 restent à faire. Aucune session n'est encore déverrouillée : l'intégration PAM/Hyprlock est le jalon 3.
+> **Statut : jalon 2 (LAN TLS et application iPhone) validé sur iPhone 15 par l'utilisateur.** Le workspace Rust, le mode LAN TLS et l'application Flutter/Secure Enclave sont dans le dépôt. La compilation iOS non signée réussit sur un runner macOS. L'utilisateur rapporte l'installation SideStore, l'association manuelle et les essais Face ID ; l'agent ne les a pas exécutés. Aucune session n'est encore déverrouillée : l'intégration PAM/Hyprlock est le jalon 3.
 
 ## Objectif
 
@@ -29,7 +29,7 @@ Android fait partie de la vision du produit, mais la première validation cible 
 ## État d'implémentation
 
 - **Jalon 1 — fait** : workspace à trois crates (`protocol`, `service`, `cli`). Génération d'une clé P-256 de test, enregistrement local de la clé publique, challenge binaire lié au PC/appareil/opération/cible, signature ECDSA/SHA-256, vérification, usage unique, révocation. 32 tests automatisés lors de sa validation ; aucun accès PAM ni Hyprlock.
-- **Jalon 2 — code écrit, essai iPhone à faire** : mode LAN TLS explicite, certificat auto-signé épinglé par SHA-256, application Flutter, clé Secure Enclave protégée par Face ID, validation du transcript avant signature, vecteurs Rust/Swift/Dart et workflow macOS. 40 tests Rust et 5 tests Flutter sur Linux ; compilation iOS et installation SideStore non exécutées localement.
+- **Jalon 2 — validé sur iPhone 15 par l'utilisateur** : mode LAN TLS explicite, certificat auto-signé épinglé par SHA-256, application Flutter, clé Secure Enclave protégée par Face ID, validation du transcript avant signature, vecteurs Rust/Swift/Dart et workflow macOS. 40 tests Rust, 5 tests Flutter, vecteurs Swift et compilation iOS release non signée réussis. L'utilisateur rapporte l'installation SideStore, l'association manuelle, l'autorisation après Face ID, le refus après annulation et le refus quand le service est arrêté. Ces essais matériels n'ont pas été exécutés par l'agent.
 - **Jalon 3 — à faire** : module PAM lié à l'utilisateur et à l'instance de verrouillage, tests en VM.
 
 Le mode par défaut reste **loopback HTTP**. Un mode LAN explicite (`LMU_LAN=1`) impose TLS et une empreinte épinglée, sans repli HTTP. L'autorisation produite reste une **autorisation de test** : elle ne déverrouille rien. Commandes et limites dans [docs/003-jalon-2-iphone-tls.md](docs/003-jalon-2-iphone-tls.md).
@@ -65,9 +65,7 @@ Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin
 
 ## Prochaines étapes
 
-1. Faire compiler l'application iOS par le workflow macOS et vérifier les vecteurs Swift.
-2. Installer l'application sur l'iPhone 15 avec SideStore et exécuter le parcours Face ID sur un PC du LAN.
-3. Corriger les écarts observés sur l'appareil, puis figer le modèle de menaces du jalon 2.
-4. Concevoir le module PAM du jalon 3 dans une VM isolée, sans toucher à la configuration PAM principale.
+1. Figer le modèle de menaces du jalon 2 et couvrir les cas matériels restants (rotation de clé, changement de biométries, empreinte TLS erronée).
+2. Concevoir le module PAM du jalon 3 dans une VM isolée, sans toucher à la configuration PAM principale.
 
 Les contributions, instructions d'installation et procédures de publication seront ajoutées lorsque ces décisions seront validées. Pour le moment, ce README décrit la cible et l'état du projet ; il ne constitue pas un guide d'installation.

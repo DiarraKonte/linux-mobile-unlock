@@ -1,8 +1,10 @@
 # Jalon 2 — iPhone, Secure Enclave et LAN TLS
 
-**Date** : 8 décembre 2026  
-**Branche** : `codex/jalon-2-iphone` (part de `0ced98f`)  
-**Statut** : code Rust et Flutter écrit ; tests Rust, Dart et vecteurs Swift réussis ; compilation iOS release non signée réussie dans GitHub Actions. **Aucun essai sur iPhone réel n'a été effectué.**
+**Date** : 9 décembre 2026
+
+**Branche** : `codex/jalon-2-iphone` (part de `0ced98f`)
+
+**Statut** : code Rust et Flutter écrit ; tests Rust, Dart et vecteurs Swift réussis ; compilation iOS release non signée réussie dans GitHub Actions. **Essais matériels sur iPhone 15 rapportés par l'utilisateur ; non exécutés ni observés par l'agent.**
 
 Ce document décrit ce qui est réellement dans le dépôt et ce qui reste à vérifier. Le jalon 1 reste la référence du protocole ; il n'est pas remplacé.
 
@@ -219,7 +221,7 @@ Statut à distinguer :
 - **tests Dart** : `flutter test` sur Linux et macOS — vérifié ;
 - **vecteurs Swift** : CryptoKit sur macOS — vérifié ;
 - **compilation iOS** : `flutter build ios --release --no-codesign` sur macOS — vérifié ;
-- **installation et essai iPhone** : **non effectués**.
+- **installation et essai iPhone** : installation SideStore, association, Face ID et refus rapportés par l'utilisateur — **non observés par l'agent** ; les autres critères matériels restent non vérifiés.
 
 Résultat du 8 décembre 2026, commit `f93811e`, [exécution 48179332719](https://github.com/DiarraKonte/linux-mobile-unlock/actions/runs/48179332719) : les deux jobs (Rust et macOS) ont réussi. L'artefact `Runner-unsigned-ipa` contient :
 
@@ -257,7 +259,7 @@ Limites d'un compte Apple gratuit, documentées par SideStore : 3 applications a
 
 Sources officielles à relire avant l'essai : `https://docs.sidestore.io/docs/installation/prerequisites`, `https://docs.sidestore.io/docs/installation/install` et `https://docs.sidestore.io/docs/faq`.
 
-**Cette procédure n'a pas été exécutée sur l'iPhone 15 dans cette tâche.**
+**Procédure exécutée par l'utilisateur sur l'iPhone 15 (rapporté, non observé par l'agent).**
 
 ## 9. Démonstration locale
 
@@ -324,6 +326,18 @@ flutter test                    → 5 tests, 0 échec
 
 La même exécution GitHub Actions a réussi `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, les tests Rust, `flutter analyze`, `flutter test`, les vecteurs Swift et la compilation iOS release non signée.
 
+### Essais matériels rapportés par l'utilisateur (9 décembre 2026)
+
+L'utilisateur rapporte les résultats suivants sur un iPhone 15, après installation de l'IPA non signé avec SideStore. **L'agent n'a pas exécuté ces essais et ne les a pas observés.**
+
+- installation de l'application via SideStore : réussie ;
+- association manuelle de la clé publique : réussie ;
+- Face ID validé : autorisation de test accordée ;
+- annulation Face ID : aucune autorisation ;
+- service arrêté : erreur réseau, aucune autorisation.
+
+Ces résultats couvrent le parcours nominal et deux refus. Les autres critères matériels restent non vérifiés.
+
 Les tests Rust incluent un test E2E LAN et un test de refus d'un challenge JSON modifié avant signature. Le test E2E :
 
 - génère l'identité TLS ;
@@ -346,15 +360,15 @@ Vérifications effectuées (tests automatisés ou commandes réelles) :
 
 ## 11. Limites et points non validés
 
-- **Aucun essai réel sur l'iPhone 15.** L'IPA non signé est produit, mais l'installation SideStore reste à exécuter sur l'appareil.
-- **Secure Enclave non testée en exécution** : le simulateur iOS ne fournit pas la Secure Enclave. Le code Swift compile et les vecteurs CryptoKit passent ; les tests matériels (création de clé, Face ID, signature) restent manuels.
+- **Essais matériels partiellement couverts** : les cinq cas rapportés par l'utilisateur ne sont pas reproduits ni observés par l'agent. La rotation de clé, le changement de biométries, une empreinte TLS erronée sur l'appareil et les autres cas restent non vérifiés.
+- **Secure Enclave** : la création de clé, Face ID et la signature sont rapportés par l'utilisateur ; l'agent ne les a pas observés. Les cas de rotation et de changement de biométries restent non vérifiés.
 - **Pas de signature Apple dans le dépôt** : l'IPA du workflow est non signé ; SideStore le signe sur l'appareil.
 - **Pas de PAM/Hyprlock** : l'autorisation est une décision de test.
 - **Pas de QR code, mDNS, Bluetooth, notifications, arrière-plan ni Android** dans ce jalon.
 - **L'application doit rester ouverte** pendant le parcours ; l'exécution en arrière-plan est hors périmètre.
 - **Certificat auto-signé** : la sécurité repose sur le transfert correct de l'empreinte. Une empreinte transmise par un canal compromis permet une usurpation.
 - **Une seule instance** : les verrous `state.lock` et `runtime.lock` empêchent deux services de partager l'état ou le socket.
-- **Pas de révocation automatique des clés TLS** : remplacer le certificat exige `tls-init --force` et une nouvelle comparaison d'empreinte sur le téléphone.
+- **Pas de révocation automatique des clés TLS** : remplacer le certificat exige `tls-init --force` et une nouvelle comparaison d'empreinte sur le téléphone. Le remplacement de la paire certificat/clé n'est pas transactionnel ; si la seconde écriture échoue, relancer `tls-init --force`.
 - **Rotation de clé iPhone manuelle** : le bouton « Supprimer et recréer l'identité » supprime la clé puis en crée une nouvelle. La nouvelle clé doit être ré-enregistrée avec `enroll-public-key` ; l'ancienne clé doit être révoquée séparément.
 - **Le `host_id` n'est pas une attestation matérielle** : il identifie une installation, pas un PC prouvé cryptographiquement.
 - **Clé TLS privée non chiffrée au repos** : permissions 0600 seulement. Pour un usage réel, envisager un stockage protégé par le trousseau système.
