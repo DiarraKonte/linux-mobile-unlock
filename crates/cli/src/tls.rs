@@ -104,8 +104,9 @@ pub fn init_identity(state_dir: &Path, force: bool) -> Result<TlsIdentity, Strin
         .self_signed(&key_pair)
         .map_err(|error| format!("signature du certificat : {error}"))?;
 
-    // `write_key_file` écrit en 0600, via un temporaire puis rename quand
-    // `force` est vrai : l'ancienne identité reste intacte en cas d'échec.
+    // Chaque fichier est écrit en 0600 via un temporaire puis rename quand
+    // `force` est vrai. Le couple n'est pas transactionnel : si la seconde
+    // écriture échoue, relancer `tls-init --force` pour rétablir l'identité.
     crate::identity::write_key_file(&key, key_pair.serialize_pem().as_bytes(), force)?;
     crate::identity::write_key_file(&cert, certificate.pem().as_bytes(), force)?;
     let fingerprint = fingerprint_from_pem(certificate.pem().as_bytes())?;

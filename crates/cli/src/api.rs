@@ -117,6 +117,7 @@ pub fn build_agent(base_url: &str, fingerprint: Option<&str>) -> Result<ureq::Ag
                 ));
             }
             Ok(ureq::AgentBuilder::new()
+                .redirects(0)
                 .timeout_connect(CONNECT_TIMEOUT)
                 .timeout_read(IO_TIMEOUT)
                 .timeout_write(IO_TIMEOUT)
@@ -133,6 +134,7 @@ pub fn build_agent(base_url: &str, fingerprint: Option<&str>) -> Result<ureq::Ag
             let config = tls::client_config(fingerprint)
                 .map_err(|message| HttpError::local("invalid_tls_fingerprint", message))?;
             Ok(ureq::AgentBuilder::new()
+                .redirects(0)
                 .tls_config(Arc::new(config))
                 .timeout_connect(CONNECT_TIMEOUT)
                 .timeout_read(IO_TIMEOUT)
@@ -148,7 +150,12 @@ pub fn build_agent(base_url: &str, fingerprint: Option<&str>) -> Result<ureq::Ag
 }
 
 fn is_loopback_host(url: &Url) -> bool {
-    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+    match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        _ => false,
+    }
 }
 
 pub fn post_json<B: Serialize, R: DeserializeOwned>(
@@ -180,11 +187,23 @@ fn finish<R: DeserializeOwned>(
     result: Result<ureq::Response, ureq::Error>,
 ) -> Result<R, HttpError> {
     match result {
-        Ok(response) => response.into_json::<R>().map_err(|error| HttpError {
-            status: None,
-            code: "invalid_response".to_owned(),
-            message: format!("réponse illisible : {error}"),
-        }),
+        Ok(response) => {
+            let status = response.status();
+            if (300..400).contains(&status) {
+                return Err(HttpError {
+                    status: Some(status),
+                    code: "redirect_refused".to_owned(),
+                    message: format!(
+                        "redirection HTTP {status} refusée : le client ne change pas d'hôte ni de transport"
+                    ),
+                });
+            }
+            response.into_json::<R>().map_err(|error| HttpError {
+                status: None,
+                code: "invalid_response".to_owned(),
+                message: format!("réponse illisible : {error}"),
+            })
+        }
         Err(ureq::Error::Status(status, response)) => {
             let text = response.into_string().unwrap_or_default();
             let parsed: Option<serde_json::Value> = serde_json::from_str(&text).ok();
@@ -222,8 +241,34 @@ mod tests {
     fn http_is_restricted_to_loopback() {
         assert!(build_agent("http://127.0.0.1:7878", None).is_ok());
         assert!(build_agent("http://localhost:7878", None).is_ok());
+        assert!(build_agent("http://[::1]:7878", None).is_ok());
         assert!(build_agent("http://192.168.1.10:7878", None).is_err());
         assert!(build_agent("http://127.0.0.1:7878", Some(&"00".repeat(32))).is_err());
+    }
+
+    #[test]
+    fn redirect_response_is_not_followed() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://192.0.2.1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+
+        let error = get_json::<serde_json::Value>(&format!("http://{address}"), "/v1/status", None)
+            .unwrap_err();
+        assert_eq!(error.status, Some(302));
+        assert_eq!(error.code, "redirect_refused");
+        server.join().unwrap();
     }
 
     #[test]

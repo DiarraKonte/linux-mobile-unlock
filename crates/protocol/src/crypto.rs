@@ -49,7 +49,7 @@ pub fn verifying_key_to_b64(key: &VerifyingKey) -> String {
 pub fn public_key_b64_to_verifying_key(value: &str) -> Result<VerifyingKey, ProtocolError> {
     let bytes = b64_decode(value)?;
     // On impose le point SEC1 non compressé : format unique, vérifiable, et
-    // compatible avec `rawRepresentation` de CryptoKit.
+    // compatible avec `x963Representation` de CryptoKit (65 octets).
     if bytes.len() != 65 || bytes[0] != 0x04 {
         return Err(ProtocolError::InvalidPublicKey);
     }

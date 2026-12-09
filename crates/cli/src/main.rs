@@ -292,6 +292,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     "le service a émis un challenge pour un autre appareil".to_owned(),
                 ));
             }
+            if document.target != target || parsed.target != target {
+                return Err(CliError::Error(format!(
+                    "le service a émis un challenge pour la cible « {} » au lieu de « {target} »",
+                    parsed.target
+                )));
+            }
 
             let payload = serde_json::to_vec_pretty(&document)
                 .map_err(|error| CliError::Error(error.to_string()))?;
@@ -324,9 +330,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             println!();
             println!(
                 "À lancer dans l'autre terminal : lmu-cli respond {} --challenge {} --target {}",
-                identity.name,
-                out.display(),
-                document.target
+                shell_quote(&identity.name),
+                shell_quote(&out.display().to_string()),
+                shell_quote(&target)
             );
             Ok(())
         }
@@ -609,6 +615,18 @@ fn prefix(value: &str, length: usize) -> &str {
     &value[..length.min(value.len())]
 }
 
+/// Échappe une valeur pour un copier-coller dans un shell POSIX.
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._/:@%+".contains(&byte))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -639,6 +657,13 @@ fn default_runtime_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_shell_arguments() {
+        assert_eq!(shell_quote("demo-lock-1"), "demo-lock-1");
+        assert_eq!(shell_quote("a b;$(x)"), "'a b;$(x)'");
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+    }
 
     #[test]
     fn rejects_a_tampered_challenge_document_before_signing() {
