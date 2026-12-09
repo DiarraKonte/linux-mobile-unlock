@@ -2,6 +2,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::Arc,
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,11 +12,11 @@ use axum::{
     Router,
 };
 use lmu_protocol::{
-    b64_decode, b64_encode, decode_pairing_id, decode_pairing_secret, fingerprint, hex_decode,
-    pairing_secret_hash, sign_transcript, signature_to_b64, verifying_key_to_b64,
+    b64_decode, b64_encode, decode_pairing_id, decode_pairing_secret, device_id_for, fingerprint,
+    hex_decode, pairing_secret_hash, sign_transcript, signature_to_b64, verifying_key_to_b64,
     PairingTranscript, UnlockTranscript,
 };
-use lmu_service::{api, app::AppState, config::Config};
+use lmu_service::{api, app::AppState, config::Config, ServiceError};
 use p256::ecdsa::{SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -23,6 +24,7 @@ use tower::ServiceExt;
 
 struct Harness {
     _directory: TempDir,
+    state_dir: PathBuf,
     state: Arc<AppState>,
     app: Router,
     signing_key: SigningKey,
@@ -81,6 +83,7 @@ impl Harness {
         let app = api::router(Arc::clone(&state));
         Self {
             _directory: directory,
+            state_dir,
             state,
             app,
             signing_key,
@@ -101,35 +104,83 @@ impl Harness {
     }
 
     fn pairing_request(&self, pairing_id: &str, secret: &str) -> Value {
+        self.pairing_request_for(&self.signing_key, "iPhone test", pairing_id, secret)
+    }
+
+    fn pairing_request_for(
+        &self,
+        signing_key: &SigningKey,
+        device_name: &str,
+        pairing_id: &str,
+        secret: &str,
+    ) -> Value {
         let pairing_id_bytes = decode_pairing_id(pairing_id).unwrap();
         let secret_bytes = decode_pairing_secret(secret).unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let public = VerifyingKey::from(&self.signing_key);
+        let public = VerifyingKey::from(signing_key);
         let public_bytes = public.to_encoded_point(false);
         let transcript = PairingTranscript::new(
             self.host_id(),
             pairing_id_bytes,
             pairing_secret_hash(&secret_bytes),
             public_bytes.as_bytes().try_into().unwrap(),
-            "iPhone test",
+            device_name,
             now,
             now + 60,
         )
         .unwrap()
         .encode()
         .unwrap();
-        let signature = signature_to_b64(&sign_transcript(&self.signing_key, &transcript));
+        let signature = signature_to_b64(&sign_transcript(signing_key, &transcript));
         json!({
             "pairing_id": pairing_id,
             "secret": secret,
-            "device_name": "iPhone test",
+            "device_name": device_name,
             "public_key": verifying_key_to_b64(&public),
             "transcript_b64": b64_encode(&transcript),
             "signature": signature,
         })
+    }
+
+    fn memory_contains(&self, device_id: &str) -> bool {
+        self.state
+            .list()
+            .iter()
+            .any(|device| device.device_id == device_id)
+    }
+
+    fn registry_contains(&self, device_id: &str) -> bool {
+        let Ok(bytes) = fs::read(self.state_dir.join("devices.json")) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return false;
+        };
+        value
+            .get("devices")
+            .and_then(|devices| devices.get(device_id))
+            .is_some()
+    }
+
+    fn registry_device_count(&self) -> usize {
+        let Ok(bytes) = fs::read(self.state_dir.join("devices.json")) else {
+            return 0;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return 0;
+        };
+        value
+            .get("devices")
+            .and_then(Value::as_object)
+            .map_or(0, |devices| devices.len())
+    }
+
+    fn assert_absent(&self, device_id: &str) {
+        assert!(!self.memory_contains(device_id));
+        assert!(!self.registry_contains(device_id));
     }
 
     async fn pair(&self) -> (String, String) {
@@ -295,6 +346,279 @@ async fn concurrent_pairing_proposals_accept_only_one() {
     let successes =
         usize::from(first.0 == StatusCode::OK) + usize::from(second.0 == StatusCode::OK);
     assert_eq!(successes, 1, "{first:?} / {second:?}");
+}
+
+#[tokio::test]
+async fn refused_pairing_does_not_enroll_device() {
+    let harness = Harness::new(Duration::from_secs(120), Duration::from_secs(30));
+    let key = lmu_protocol::generate_signing_key();
+    let public = VerifyingKey::from(&key);
+    let unknown_id = device_id_for(&public);
+    let unknown_fp = fingerprint(&public);
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    harness.state.deny_pairing(&start.pairing_id).unwrap();
+    let result = harness.state.confirm_pairing(
+        &start.pairing_id,
+        &unknown_id,
+        &unknown_fp,
+        harness.user.clone(),
+    );
+    assert!(matches!(result, Err(ServiceError::PairingNotPending)));
+    harness.assert_absent(&unknown_id);
+    assert_eq!(
+        harness
+            .state
+            .pairing_status(&start.pairing_id)
+            .unwrap()
+            .state
+            .as_str(),
+        "refused"
+    );
+}
+
+#[tokio::test]
+async fn expired_pairing_does_not_enroll_device() {
+    let harness = Harness::new(Duration::from_secs(1), Duration::from_secs(30));
+    let key = lmu_protocol::generate_signing_key();
+    let public = VerifyingKey::from(&key);
+    let unknown_id = device_id_for(&public);
+    let unknown_fp = fingerprint(&public);
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let result = harness.state.confirm_pairing(
+        &start.pairing_id,
+        &unknown_id,
+        &unknown_fp,
+        harness.user.clone(),
+    );
+    assert!(matches!(result, Err(ServiceError::PairingExpired)));
+    harness.assert_absent(&unknown_id);
+    assert_eq!(
+        harness
+            .state
+            .pairing_status(&start.pairing_id)
+            .unwrap()
+            .state
+            .as_str(),
+        "expired"
+    );
+}
+
+#[tokio::test]
+async fn double_confirmation_enrolls_device_once() {
+    let harness = Harness::new(Duration::from_secs(120), Duration::from_secs(30));
+    let key = lmu_protocol::generate_signing_key();
+    let public = VerifyingKey::from(&key);
+    let unknown_id = device_id_for(&public);
+    let unknown_fp = fingerprint(&public);
+    let before = harness.registry_device_count();
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let device = harness
+        .state
+        .confirm_pairing(
+            &start.pairing_id,
+            &unknown_id,
+            &unknown_fp,
+            harness.user.clone(),
+        )
+        .unwrap();
+    assert_eq!(device.device_id, unknown_id);
+    assert!(harness.memory_contains(&unknown_id));
+    assert!(harness.registry_contains(&unknown_id));
+    assert_eq!(harness.registry_device_count(), before + 1);
+
+    let second = harness.state.confirm_pairing(
+        &start.pairing_id,
+        &unknown_id,
+        &unknown_fp,
+        harness.user.clone(),
+    );
+    assert!(matches!(second, Err(ServiceError::PairingNotPending)));
+    assert_eq!(harness.registry_device_count(), before + 1);
+}
+
+#[tokio::test]
+async fn confirmation_rejects_another_key_or_fingerprint() {
+    let harness = Harness::new(Duration::from_secs(120), Duration::from_secs(30));
+    let key_a = lmu_protocol::generate_signing_key();
+    let key_b = lmu_protocol::generate_signing_key();
+    let public_a = VerifyingKey::from(&key_a);
+    let public_b = VerifyingKey::from(&key_b);
+    let id_a = device_id_for(&public_a);
+    let id_b = device_id_for(&public_b);
+    let fp_a = fingerprint(&public_a);
+    let fp_b = fingerprint(&public_b);
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key_a, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let wrong_id =
+        harness
+            .state
+            .confirm_pairing(&start.pairing_id, &id_b, &fp_a, harness.user.clone());
+    assert!(matches!(
+        wrong_id,
+        Err(ServiceError::PairingProposalMismatch)
+    ));
+    harness.assert_absent(&id_a);
+    harness.assert_absent(&id_b);
+
+    let wrong_fp =
+        harness
+            .state
+            .confirm_pairing(&start.pairing_id, &id_a, &fp_b, harness.user.clone());
+    assert!(matches!(
+        wrong_fp,
+        Err(ServiceError::PairingProposalMismatch)
+    ));
+    harness.assert_absent(&id_a);
+    harness.assert_absent(&id_b);
+
+    let device = harness
+        .state
+        .confirm_pairing(&start.pairing_id, &id_a, &fp_a, harness.user.clone())
+        .unwrap();
+    assert_eq!(device.device_id, id_a);
+    assert!(harness.memory_contains(&id_a));
+    assert!(harness.registry_contains(&id_a));
+}
+
+#[tokio::test]
+async fn concurrent_confirmation_and_refusal_are_coherent() {
+    let harness = Harness::new(Duration::from_secs(120), Duration::from_secs(30));
+    let key = lmu_protocol::generate_signing_key();
+    let public = VerifyingKey::from(&key);
+    let unknown_id = device_id_for(&public);
+    let unknown_fp = fingerprint(&public);
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let state = Arc::clone(&harness.state);
+    let confirm_state = Arc::clone(&state);
+    let deny_state = Arc::clone(&state);
+    let confirm_pairing_id = start.pairing_id.clone();
+    let deny_pairing_id = start.pairing_id.clone();
+    let confirm_device_id = unknown_id.clone();
+    let confirm_fp = unknown_fp.clone();
+    let user = harness.user.clone();
+    let confirm = thread::spawn(move || {
+        confirm_state.confirm_pairing(&confirm_pairing_id, &confirm_device_id, &confirm_fp, user)
+    });
+    let deny = thread::spawn(move || deny_state.deny_pairing(&deny_pairing_id));
+    let confirm_result = confirm.join().unwrap();
+    let deny_result = deny.join().unwrap();
+    let confirm_ok = confirm_result.is_ok();
+    let deny_ok = deny_result.is_ok();
+    assert_eq!(usize::from(confirm_ok) + usize::from(deny_ok), 1);
+
+    if confirm_ok {
+        assert!(harness.memory_contains(&unknown_id));
+        assert!(harness.registry_contains(&unknown_id));
+        assert_eq!(
+            harness
+                .state
+                .pairing_status(&start.pairing_id)
+                .unwrap()
+                .state
+                .as_str(),
+            "confirmed"
+        );
+    } else {
+        harness.assert_absent(&unknown_id);
+        assert_eq!(
+            harness
+                .state
+                .pairing_status(&start.pairing_id)
+                .unwrap()
+                .state
+                .as_str(),
+            "refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn save_error_does_not_confirm_pairing() {
+    let harness = Harness::new(Duration::from_secs(120), Duration::from_secs(30));
+    let key = lmu_protocol::generate_signing_key();
+    let public = VerifyingKey::from(&key);
+    let unknown_id = device_id_for(&public);
+    let unknown_fp = fingerprint(&public);
+    let start = harness.state.start_pairing().unwrap();
+    let (status, body) = post_json(
+        &harness.app,
+        "/v1/pairing/propose",
+        harness.pairing_request_for(&key, "Unknown iPhone", &start.pairing_id, &start.secret),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let devices_path = harness.state_dir.join("devices.json");
+    fs::remove_file(&devices_path).unwrap();
+    fs::create_dir(&devices_path).unwrap();
+    let result = harness.state.confirm_pairing(
+        &start.pairing_id,
+        &unknown_id,
+        &unknown_fp,
+        harness.user.clone(),
+    );
+    assert!(matches!(result, Err(ServiceError::Io(_))));
+    harness.assert_absent(&unknown_id);
+    assert_eq!(
+        harness
+            .state
+            .pairing_status(&start.pairing_id)
+            .unwrap()
+            .state
+            .as_str(),
+        "pending_confirmation"
+    );
+
+    fs::remove_dir(&devices_path).unwrap();
+    let retry = harness.state.confirm_pairing(
+        &start.pairing_id,
+        &unknown_id,
+        &unknown_fp,
+        harness.user.clone(),
+    );
+    assert!(retry.is_ok());
+    assert!(harness.memory_contains(&unknown_id));
+    assert!(harness.registry_contains(&unknown_id));
 }
 
 #[tokio::test]

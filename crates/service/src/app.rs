@@ -310,36 +310,32 @@ impl AppState {
         fingerprint: &str,
         user: String,
     ) -> Result<DeviceInfo, ServiceError> {
-        let view = self.pairing_status(pairing_id)?;
-        let proposal = view.proposal.ok_or(ServiceError::PairingNotPending)?;
-        if proposal.device_id != device_id || proposal.fingerprint != fingerprint {
-            return Err(ServiceError::PairingProposalMismatch);
-        }
+        // Ordre de verrouillage : registre puis associations. `deny_pairing`
+        // ne prend que les associations, donc aucun cycle n'est possible.
+        // Les deux verrous restent tenus pendant l'écriture : un refus
+        // concurrent ne peut pas modifier le registre après coup.
         let mut registry = self.registry.lock().map_err(|_| ServiceError::Internal)?;
-        let mut candidate = registry.clone();
-        let device = candidate.enroll_pairing(
-            &proposal.public_key,
-            Some(proposal.device_name),
-            user,
-            now_secs(),
-        )?;
-        candidate.save()?;
-        *registry = candidate;
-        let confirmed = self
-            .pairings
-            .lock()
-            .map_err(|_| ServiceError::Internal)?
-            .confirm(
-                pairing_id,
-                device_id,
-                fingerprint,
-                device.view(),
-                Instant::now(),
-            )?;
-        if confirmed.state != crate::pairing::PairingState::Confirmed {
-            return Err(ServiceError::PairingNotPending);
-        }
-        Ok(device.view())
+        let mut pairings = self.pairings.lock().map_err(|_| ServiceError::Internal)?;
+        pairings.confirm_with(
+            pairing_id,
+            device_id,
+            fingerprint,
+            Instant::now(),
+            |proposal| {
+                let mut candidate = registry.clone();
+                let device = candidate.enroll_pairing(
+                    &proposal.public_key,
+                    Some(proposal.device_name.clone()),
+                    user,
+                    now_secs(),
+                )?;
+                // Le disque est écrit avant la publication en mémoire et
+                // avant le passage de la session à `Confirmed`.
+                candidate.save()?;
+                *registry = candidate;
+                Ok(device.view())
+            },
+        )
     }
 
     pub fn deny_pairing(&self, pairing_id: &str) -> Result<PairingStatusView, ServiceError> {

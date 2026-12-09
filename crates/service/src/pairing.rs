@@ -167,14 +167,21 @@ impl PairingStore {
         Ok(view(pairing_id, session))
     }
 
-    pub fn confirm(
+    /// Valide la proposition, puis laisse l'appelant enregistrer l'appareil.
+    /// La session ne passe à `Confirmed` qu'après le succès de `enroll`.
+    /// Si l'écriture du registre échoue, la session reste `Pending` et le
+    /// registre n'est pas publié.
+    pub fn confirm_with<F>(
         &mut self,
         pairing_id: &str,
         device_id: &str,
         fingerprint: &str,
-        device: DeviceInfo,
         now: Instant,
-    ) -> Result<PairingStatusView, ServiceError> {
+        enroll: F,
+    ) -> Result<DeviceInfo, ServiceError>
+    where
+        F: FnOnce(&PairingProposal) -> Result<DeviceInfo, ServiceError>,
+    {
         let session = self
             .sessions
             .get_mut(pairing_id)
@@ -188,15 +195,16 @@ impl PairingStore {
         }
         let proposal = session
             .proposal
-            .as_ref()
+            .clone()
             .ok_or(ServiceError::PairingNotPending)?;
         if proposal.device_id != device_id || proposal.fingerprint != fingerprint {
             return Err(ServiceError::PairingProposalMismatch);
         }
+        let device = enroll(&proposal)?;
         session.state = PairingState::Confirmed;
-        session.device = Some(device);
+        session.device = Some(device.clone());
         info!(pairing_id, device_id, "association confirmée localement");
-        Ok(view(pairing_id, session))
+        Ok(device)
     }
 
     pub fn deny(
@@ -288,6 +296,17 @@ mod tests {
         }
     }
 
+    fn confirm(
+        store: &mut PairingStore,
+        pairing_id: &str,
+        device_id: &str,
+        fingerprint: &str,
+        device: DeviceInfo,
+        now: Instant,
+    ) -> Result<DeviceInfo, ServiceError> {
+        store.confirm_with(pairing_id, device_id, fingerprint, now, |_| Ok(device))
+    }
+
     #[test]
     fn pairing_requires_the_exact_secret_and_one_proposal() {
         let now = Instant::now();
@@ -329,12 +348,18 @@ mod tests {
         store.propose("pair", &[7u8; 32], proposal(), now).unwrap();
 
         assert!(matches!(
-            store.confirm("pair", "dev_other", "aa:bb", device(), now),
+            confirm(&mut store, "pair", "dev_other", "aa:bb", device(), now),
             Err(ServiceError::PairingProposalMismatch)
         ));
-        assert!(store
-            .confirm("pair", "dev_0123456789abcdef", "aa:bb", device(), now)
-            .is_ok());
+        assert!(confirm(
+            &mut store,
+            "pair",
+            "dev_0123456789abcdef",
+            "aa:bb",
+            device(),
+            now
+        )
+        .is_ok());
         assert_eq!(
             store.status("pair", now).unwrap().state,
             PairingState::Confirmed
@@ -403,9 +428,41 @@ mod tests {
             PairingState::Refused
         );
         assert!(matches!(
-            store.confirm("pair", "dev_0123456789abcdef", "aa:bb", device(), now),
+            confirm(
+                &mut store,
+                "pair",
+                "dev_0123456789abcdef",
+                "aa:bb",
+                device(),
+                now
+            ),
             Err(ServiceError::PairingNotPending)
         ));
+    }
+
+    #[test]
+    fn confirmation_failure_leaves_session_pending() {
+        let now = Instant::now();
+        let mut store = PairingStore::new(4);
+        store
+            .insert(
+                "pair".to_owned(),
+                [7u8; 32],
+                now + Duration::from_secs(30),
+                100,
+                now,
+            )
+            .unwrap();
+        store.propose("pair", &[7u8; 32], proposal(), now).unwrap();
+
+        let result = store.confirm_with("pair", "dev_0123456789abcdef", "aa:bb", now, |_| {
+            Err(ServiceError::Internal)
+        });
+        assert!(matches!(result, Err(ServiceError::Internal)));
+        assert_eq!(
+            store.status("pair", now).unwrap().state,
+            PairingState::Pending
+        );
     }
 
     #[test]

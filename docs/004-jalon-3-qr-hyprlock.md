@@ -227,20 +227,32 @@ Fichier dédié, **jamais** `/etc/pam.d/hyprlock` sur la machine principale :
 
 ```text
 # /etc/pam.d/hyprlock-audit
-auth required                    pam_faillock.so preauth
-auth sufficient                  /usr/local/lib/security/pam_mobileunlock.so
-auth required                    pam_unix.so try_first_pass
+auth requisite                   pam_faillock.so preauth
+auth [success=2 default=ignore]  /usr/local/lib/security/pam_mobileunlock.so
+auth [success=1 default=bad]     pam_unix.so try_first_pass
 auth [default=die]               pam_faillock.so authfail
-auth required                    pam_faillock.so authsucc
+auth sufficient                  pam_faillock.so authsucc
+auth required                    pam_deny.so
 ```
 
-Pourquoi :
+Cette pile suit le modèle officiel de `pam_faillock(8)` et la syntaxe de contrôle de `pam.conf(5)` :
 
-- `sufficient` : un grant consommé arrête la pile et évite la seconde invite de mot de passe ;
-- `pam_faillock preauth` reste avant le module : un compte bloqué ne peut pas être contourné par le téléphone ;
-- une annulation du téléphone retourne `PAM_IGNORE` : elle ne compte pas comme un échec de mot de passe ;
-- `pam_unix try_first_pass` réutilise le mot de passe saisi dans l'invite du module ;
-- un échec du service laisse `pam_unix` fonctionner.
+- <https://man7.org/linux/man-pages/man8/pam_faillock.8.html>
+- <https://man7.org/linux/man-pages/man5/pam.conf.5.html>
+
+Branches :
+
+1. **Preuve téléphone valide** : le module retourne `PAM_SUCCESS`. `success=2` saute `pam_unix` et `authfail`, puis arrive sur `authsucc`. `authsucc` efface le compteur faillock et `sufficient` retourne le succès. Un succès téléphone efface donc le compteur, comme un mot de passe correct.
+2. **Mot de passe correct** : le module retourne `PAM_IGNORE` et place le mot de passe dans `PAM_AUTHTOK`. `pam_unix` réussit ; `success=1` saute `authfail` et arrive sur `authsucc`. Le compteur est effacé, puis la pile réussit.
+3. **Mot de passe incorrect** : `pam_unix` retourne un échec ; `default=bad` le mémorise. `authfail` enregistre l'échec et retourne `PAM_IGNORE`. `[default=die]` arrête la pile avec un échec. `authsucc` n'est pas exécuté.
+4. **Compte bloqué** : `preauth` avec `requisite` retourne un échec avant toute invite. Ni le téléphone ni le mot de passe ne sont proposés. C'est le comportement voulu pour un écran local ; il n'y a pas d'énumération de comptes à distance.
+5. **Service absent** : le module retourne `PAM_IGNORE`. La pile continue vers `pam_unix`, qui demande le mot de passe.
+6. **Entrée vide sans autorisation téléphone** : le module retourne `PAM_IGNORE` et ne place aucun `PAM_AUTHTOK`. `pam_unix` demande le mot de passe. Aucun succès prématuré.
+7. **Aucun module ne réussit** : `pam_deny` termine par un échec.
+
+`pam_unix try_first_pass` réutilise le mot de passe saisi dans l'invite du module. Ce mot de passe n'est jamais envoyé au service ni au téléphone. Une annulation du téléphone retourne `PAM_IGNORE` : elle ne compte pas comme un échec de mot de passe.
+
+Configurer `deny`, `fail_interval` et `unlock_time` dans `/etc/security/faillock.conf`, pas sur la ligne PAM. La ligne PAM ne contient que `preauth`, `authfail` ou `authsucc`.
 
 Si `pam_faillock` n'est pas configuré dans la VM, utiliser la pile minimale **uniquement dans la VM isolée** :
 
@@ -358,13 +370,20 @@ Le service doit afficher `LAN TLS uniquement` et créer `admin.sock` et `pam.soc
 
 ```bash
 sudo tee /etc/pam.d/hyprlock-audit >/dev/null <<'EOF'
-auth required                    pam_faillock.so preauth
-auth sufficient                  /usr/local/lib/security/pam_mobileunlock.so
-auth required                    pam_unix.so try_first_pass
+auth requisite                   pam_faillock.so preauth
+auth [success=2 default=ignore]  /usr/local/lib/security/pam_mobileunlock.so
+auth [success=1 default=bad]     pam_unix.so try_first_pass
 auth [default=die]               pam_faillock.so authfail
-auth required                    pam_faillock.so authsucc
+auth sufficient                  pam_faillock.so authsucc
+auth required                    pam_deny.so
 EOF
 sudo chmod 0644 /etc/pam.d/hyprlock-audit
+```
+
+Vérifier la configuration faillock :
+
+```bash
+sudo grep -E '^(deny|fail_interval|unlock_time)' /etc/security/faillock.conf
 ```
 
 Vérifier que `/etc/pam.d/hyprlock` n'a pas changé :
@@ -381,15 +400,20 @@ Installer `pamtester` (AUR ou compilation locale) puis :
 pamtester hyprlock-audit "$USER" authenticate
 ```
 
-Observer :
+`pamtester` teste seulement les branches mot de passe et les replis. Il **ne peut pas** tester le chemin téléphone complet : le socket PAM du service vérifie que le pair est Hyprlock (`/proc/<pid>/exe`). `pamtester` est un autre processus ; le service refuse son enregistrement. Le module retourne alors `PAM_IGNORE` avant l'invite. `pamtester` ne teste donc ni `pam_prompt` ni `PAM_AUTHTOK` ; la pile continue directement vers `pam_unix`.
 
-1. mot de passe correct → succès ;
-2. mot de passe faux → échec, compteur faillock selon la configuration ;
-3. service arrêté → l'invite du module n'apparaît pas, `pam_unix` demande le mot de passe ;
-4. socket PAM absent → même comportement ;
-5. annulation du téléphone (Entrée à vide, aucun grant) → `pam_unix` demande le mot de passe, sans succès prématuré.
+Observer avec `pamtester` :
 
-Pour tester la conversation PAM sans iPhone, on peut utiliser un faux socket local **de test** qui répond `{"ok":true,"lock_id":"..."}` puis `{"ok":true,"consumed":true}`. Ce test vérifie seulement `pam_prompt` et le retour `PAM_SUCCESS` ; il ne prouve pas la vérification cryptographique. Ne pas l'utiliser comme validation de sécurité.
+1. mot de passe correct → succès ; `authfail` n'est pas exécuté ; `authsucc` efface le compteur ;
+2. mot de passe faux → échec ; `authfail` enregistre un échec ; `authsucc` n'est pas exécuté ;
+3. compte bloqué → `preauth` avec `requisite` arrête la pile avant l'invite ;
+4. service arrêté → l'invite du module n'apparaît pas, `pam_unix` demande le mot de passe ;
+5. socket PAM absent → même comportement ;
+6. Entrée vide sans autorisation téléphone → ne peut pas être testé par `pamtester` seul, car l'enregistrement du pair échoue avant l'invite. Ce cas exige Hyprlock ou un faux socket de test.
+
+Pour tester la conversation PAM sans iPhone, on peut utiliser un faux socket local **de test** qui répond `{"ok":true,"lock_id":"..."}` puis `{"ok":true,"consumed":true}`. Ce test vérifie seulement `pam_prompt` et le retour `PAM_SUCCESS` ; il contourne le contrôle de pair et ne prouve pas la vérification cryptographique. Ne pas l'utiliser comme validation de sécurité.
+
+Le chemin complet — enregistrement de l'instance Hyprlock, grant, consommation unique et déverrouillage — se teste uniquement avec Hyprlock dans la VM, section 5.6.
 
 ### 5.6 Tester Hyprlock dans la VM
 
@@ -424,19 +448,33 @@ Ne pas utiliser `pkill -USR1 hyprlock`, `kill` ou un arrêt forcé pour « répa
 | QR réutilisé | `pairing_already_used` |
 | empreinte TLS incorrecte | échec TLS avant la requête |
 | association refusée sur le PC | aucun appareil enregistré |
+| confirmation tardive après refus | `pairing_not_pending`, aucun appareil |
+| confirmation tardive après expiration | `pairing_expired`, aucun appareil |
+| double confirmation | un seul appareil, deuxième appel refusé |
+| clé ou empreinte différente | `pairing_proposal_mismatch`, aucun appareil |
+| confirmation et refus concurrents | un seul résultat cohérent |
+| échec d'écriture de `devices.json` | session encore en attente, aucun appareil |
 | preuve de possession invalide | `invalid_signature` |
 | deux associations concurrentes | une seule proposition acceptée |
 | redémarrage de l'application | la liste des PC reste présente |
 | grant valide | consommé une seule fois |
+| grant expiré puis nouvelle preuve | nouvelle approbation acceptée |
+| ancien grant expiré | `grant_expired`, jamais consommé |
+| deux nouvelles approbations concurrentes | une seule acceptée |
+| révocation d'un ancien grant | le grant plus récent reste utilisable |
+| disparition de l'instance | `lock_gone`, index retiré |
 | mauvais utilisateur / mauvaise instance | refus |
 | révocation avant consommation | grant refusé |
 | service arrêté | mot de passe disponible |
 | socket absent | mot de passe disponible |
 | timeout du service | mot de passe disponible |
 | réponse malformée | mot de passe disponible |
-| mot de passe correct avec service | succès |
+| mot de passe correct avec service | succès, `authfail` non exécuté |
 | mot de passe correct sans service | succès |
-| annulation téléphone | pas de blocage du mot de passe |
+| mot de passe incorrect | échec, `authfail` exécuté |
+| compte bloqué | `preauth` arrête avant l'invite |
+| Entrée vide sans grant | mot de passe demandé |
+| `pamtester` sur le chemin téléphone | refusé : le pair n'est pas Hyprlock |
 | lancement de Hyprlock | aucun succès avant l'Entrée |
 
 ### 5.8 Retrait
@@ -507,7 +545,7 @@ La procédure du jalon 2 reste valable (docs/003, section 8) :
 ```text
 cargo fmt --check                                      → exit 0
 cargo clippy --workspace --all-targets -- -D warnings  → exit 0
-cargo test --workspace                                 → 75 tests, 0 échec
+cargo test --workspace                                 → 88 tests, 0 échec
 cd apps/mobile && flutter analyze                      → No issues found
 cd apps/mobile && flutter test                         → 13 tests, 0 échec
 ```
@@ -517,7 +555,7 @@ Détail des tests Rust :
 - `lmu-cli` : 8 tests unitaires + 3 tests d'intégration ;
 - `lmu-pam` : 8 tests (socket absent, timeout, réponse malformée, consommation) ;
 - `lmu-protocol` : 7 tests unitaires + 8 tests de protocole + 1 vecteur ;
-- `lmu-service` : 12 tests unitaires + 5 tests E2E + 14 tests de flux + 9 tests jalon 3.
+- `lmu-service` : 19 tests unitaires + 5 tests E2E + 14 tests de flux + 15 tests jalon 3.
 
 Commande QR observée localement :
 
@@ -527,20 +565,35 @@ cargo run -p lmu-cli -- pair --no-wait  → exit 0
 
 Le terminal a affiché un QR scannable, le nom du PC, l'empreinte TLS et l'expiration. Le journal du service ne contenait ni le secret ni le QR.
 
-### 7.2 Ce qui n'a pas été exécuté
+### 7.2 Corrections de la revue
+
+1. **Association refusée qui modifiait le registre** : `confirm_pairing` valide la session et enregistre l'appareil sous les deux verrous, registre puis associations. La session ne passe à `Confirmed` qu'après le succès de l'écriture. Un refus, une expiration, une double confirmation, une mauvaise clé ou une erreur d'écriture ne publient aucun appareil. Les tests vérifient la mémoire et `devices.json`.
+2. **Grant expiré qui bloquait l'approbation suivante** : `insert_grant` remplace un index `by_lock` périmé, mais refuse un grant encore valide. Le nettoyage et la révocation ne retirent l'index que s'il pointe encore vers l'ancien grant. Un grant expiré reste consultable et retourne `grant_expired` jusqu'à la rétention.
+3. **Pile PAM incorrecte** : la pile utilise maintenant `[success=2 default=ignore]` pour le module téléphone, `[success=1 default=bad]` pour `pam_unix`, puis `authfail` avec `[default=die]`, `authsucc` avec `sufficient` et `pam_deny` en dernier. Un mot de passe correct saute `authfail`. Un succès téléphone exécute `authsucc` et efface le compteur faillock.
+
+Tests de régression ajoutés :
+
+- association : refus puis confirmation tardive, expiration puis confirmation tardive, double confirmation, mauvaise clé, mauvaise empreinte, confirmation et refus concurrents, erreur d'écriture ;
+- grants : expiration sans consommation, ancien grant refusé, nouveau grant consommé une seule fois, rétention, deux approbations concurrentes, révocation d'un ancien grant, disparition de l'instance ;
+- test unitaire : un échec d'enregistrement laisse la session en attente.
+
+### 7.3 Ce qui n'a pas été exécuté
 
 - **Compilation iOS** : non lancée sur cette machine Linux. Le workflow est prêt mais n'a pas été poussé.
 - **Installation iPhone du jalon 3** : non faite. Les essais iPhone du jalon 2 sont rapportés par l'utilisateur, pas observés par l'agent.
 - **Hyprlock réel** : non lancé. Aucun déverrouillage réel n'a été observé.
-- **PAM réel** : le module a été compilé et testé hors PAM ; `pam_prompt`, `PAM_AUTHTOK` et la pile `sufficient` restent à valider dans la VM.
+- **PAM réel** : le module a été compilé et testé hors PAM. La pile corrigée n'a pas été exécutée dans PAM. `pam_prompt`, `PAM_AUTHTOK`, `pam_faillock` et le déverrouillage Hyprlock restent à valider dans la VM.
+- **`pamtester`** : ne teste pas le chemin téléphone. Le socket PAM refuse un pair qui n'est pas Hyprlock. `pamtester` teste seulement les branches mot de passe et les replis ; il ne teste ni `pam_prompt` ni `PAM_AUTHTOK`.
 - **VM** : aucune VM n'a été confirmée sur cette machine. Les commandes ci-dessus sont la procédure à exécuter.
+- **`/etc/pam.d`** : aucun fichier n'a été modifié sur la machine principale.
 
 ## 8. Limites et points non validés
 
 - **Le premier appel PAM** : le module exige une Entrée, mais le comportement exact de Hyprlock avant `acquireSessionLock()` n'a pas été observé.
 - **`pam_prompt` avec Hyprlock** : non testé. Si l'invite ne s'affiche pas, vérifier les labels `$PAMPROMPT` et `$PAMFAIL`.
 - **`PAM_AUTHTOK` + `pam_unix try_first_pass`** : non testé dans cette pile.
-- **`pam_faillock`** : la pile complète est proposée, mais le comportement des compteurs n'a pas été mesuré. Une annulation téléphone retourne `PAM_IGNORE` ; elle ne doit pas compter comme un échec de mot de passe.
+- **`pam_faillock`** : la pile est corrigée selon `pam_faillock(8)` et `pam.conf(5)`, mais le comportement des compteurs n'a pas été mesuré. Un succès téléphone exécute `authsucc` et doit effacer le compteur ; un mot de passe incorrect exécute `authfail` et doit l'incrémenter. Une annulation téléphone retourne `PAM_IGNORE` ; elle ne doit pas compter comme un échec de mot de passe.
+- **Chemin téléphone avec `pamtester`** : impossible. Le service vérifie `/proc/<pid>/exe` et refuse un pair qui n'est pas Hyprlock. Le chemin complet exige Hyprlock dans la VM.
 - **Une seule instance Hyprlock par utilisateur** : `request_unlock` refuse s'il y a zéro ou plusieurs verrous vivants pour l'utilisateur. Le multi-session n'est pas résolu.
 - **Pas de mDNS** : une adresse IP mémorisée suffit ; un changement d'adresse produit une erreur réseau.
 - **Pas de découverte automatique** : l'utilisateur doit scanner un QR.
