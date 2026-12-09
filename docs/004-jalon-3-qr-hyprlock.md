@@ -568,7 +568,7 @@ Le terminal a affiché un QR scannable, le nom du PC, l'empreinte TLS et l'expir
 ### 7.2 Corrections de la revue
 
 1. **Association refusée qui modifiait le registre** : `confirm_pairing` valide la session et enregistre l'appareil sous les deux verrous, registre puis associations. La session ne passe à `Confirmed` qu'après le succès de l'écriture. Un refus, une expiration, une double confirmation, une mauvaise clé ou une erreur d'écriture ne publient aucun appareil. Les tests vérifient la mémoire et `devices.json`.
-2. **Grant expiré qui bloquait l'approbation suivante** : `insert_grant` remplace un index `by_lock` périmé, mais refuse un grant encore valide. Le nettoyage et la révocation ne retirent l'index que s'il pointe encore vers l'ancien grant. Un grant expiré reste consultable et retourne `grant_expired` jusqu'à la rétention.
+2. **Grant expiré qui bloquait l'approbation suivante** : `insert_grant` remplace un index `by_lock` périmé, mais refuse un grant encore valide. Le nettoyage et la révocation ne retirent un index que s'il pointe vers un grant révoqué, consommé ou disparu. Un index plus récent reste en place. Un grant expiré reste consultable et retourne `grant_expired` jusqu'à la rétention.
 3. **Pile PAM incorrecte** : la pile utilise maintenant `[success=2 default=ignore]` pour le module téléphone, `[success=1 default=bad]` pour `pam_unix`, puis `authfail` avec `[default=die]`, `authsucc` avec `sufficient` et `pam_deny` en dernier. Un mot de passe correct saute `authfail`. Un succès téléphone exécute `authsucc` et efface le compteur faillock.
 
 Tests de régression ajoutés :

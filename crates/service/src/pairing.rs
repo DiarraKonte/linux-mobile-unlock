@@ -195,11 +195,12 @@ impl PairingStore {
         }
         let proposal = session
             .proposal
-            .clone()
+            .as_ref()
             .ok_or(ServiceError::PairingNotPending)?;
         if proposal.device_id != device_id || proposal.fingerprint != fingerprint {
             return Err(ServiceError::PairingProposalMismatch);
         }
+        let proposal = proposal.clone();
         let device = enroll(&proposal)?;
         session.state = PairingState::Confirmed;
         session.device = Some(device.clone());

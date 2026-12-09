@@ -150,19 +150,16 @@ impl UnlockStore {
         if !self.locks.contains_key(&grant.lock_id) {
             return Err(ServiceError::UnknownLockInstance);
         }
-        if let Some(existing_id) = self.by_lock.get(&grant.lock_id).cloned() {
-            let still_valid = self.grants.get(&existing_id).is_some_and(|existing| {
-                now < existing.deadline
-                    && !existing.revoked
-                    && !existing.lock_gone
-                    && !existing.consumed
-            });
-            if still_valid {
+        // `prune` a déjà retiré les index révoqués, consommés ou sans verrou.
+        // Un index restant est valide ou expiré ; seul un grant valide bloque.
+        if let Some(existing) = self
+            .by_lock
+            .get(&grant.lock_id)
+            .and_then(|unlock_id| self.grants.get(unlock_id))
+        {
+            if now < existing.deadline {
                 return Err(ServiceError::GrantAlreadyPending);
             }
-            // L'index pointe vers une autorisation expirée, révoquée,
-            // consommée ou absente. Il ne doit pas bloquer la nouvelle.
-            self.by_lock.remove(&grant.lock_id);
         }
         self.by_lock
             .insert(grant.lock_id.clone(), grant.unlock_id.clone());
@@ -245,28 +242,14 @@ impl UnlockStore {
     }
 
     pub fn revoke_device(&mut self, device_id: &str) {
-        let unlock_ids: Vec<String> = self
-            .grants
-            .iter()
-            .filter(|(_, grant)| grant.device_id == device_id)
-            .map(|(unlock_id, _)| unlock_id.clone())
-            .collect();
-        for unlock_id in unlock_ids {
-            let Some(grant) = self.grants.get_mut(&unlock_id) else {
-                continue;
-            };
-            grant.revoked = true;
-            let lock_id = grant.lock_id.clone();
-            // Ne retirer l'index que s'il pointe encore vers ce grant :
-            // une autorisation plus récente peut utiliser le même verrou.
-            if self
-                .by_lock
-                .get(&lock_id)
-                .is_some_and(|current| current == &unlock_id)
-            {
-                self.by_lock.remove(&lock_id);
+        for grant in self.grants.values_mut() {
+            if grant.device_id == device_id {
+                grant.revoked = true;
             }
         }
+        // Le nettoyage ne retire que les index qui pointent vers un grant
+        // révoqué, consommé ou disparu. Un index plus récent reste en place.
+        self.cleanup_indexes();
     }
 
     pub fn invalidate_lock(&mut self, lock_id: &str) {
@@ -292,8 +275,13 @@ impl UnlockStore {
             .retain(|_, pending| now < pending.deadline + EXPIRED_RETENTION);
         self.grants
             .retain(|_, grant| now < grant.deadline + EXPIRED_RETENTION);
-        // Un index expiré reste utilisable pour répondre `GrantExpired`
-        // jusqu'à la rétention. Il ne doit jamais masquer un grant plus récent.
+        self.cleanup_indexes();
+    }
+
+    /// Retire les index révoqués, consommés ou dont le verrou a disparu.
+    /// Un index expiré reste utilisable pour répondre `GrantExpired`
+    /// jusqu'à la rétention. Il ne doit jamais masquer un grant plus récent.
+    fn cleanup_indexes(&mut self) {
         self.by_lock.retain(|_, unlock_id| {
             self.grants
                 .get(unlock_id)
