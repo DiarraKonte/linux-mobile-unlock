@@ -1,0 +1,66 @@
+name: Jalon 2 — Rust, Flutter and iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - codex/jalon-2-iphone
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  rust:
+    name: Rust (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
+  ios:
+    name: Flutter and unsigned iOS build (macOS)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          # Même version que le poste Linux : SDK Dart 3.12.2.
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - name: Flutter dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Dart tests
+        run: flutter test
+      - name: Shared Swift vectors
+        working-directory: ${{ github.workspace }}
+        run: swift apps/mobile/ios/tests/verify_vectors.swift
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          (cd build/ios/ipa && zip -qry ../Runner-unsigned.ipa Payload)
+          (cd build/ios && shasum -a 256 Runner-unsigned.ipa > Runner-unsigned.ipa.sha256)
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Runner-unsigned-ipa
+          path: |
+            apps/mobile/build/ios/Runner-unsigned.ipa
+            apps/mobile/build/ios/Runner-unsigned.ipa.sha256

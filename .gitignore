@@ -1,0 +1,11 @@
+/target
+
+# Clés privées générées : ne doivent jamais être versionnées.
+# Exception documentée : la fixture TLS jetable de apps/mobile/test/fixtures/.
+*.key
+*.key.json
+clients/
+
+# Challenge JSON généré par la démonstration.
+challenge.json
+*.challenge.json

@@ -1,0 +1,27 @@
+[package]
+name = "lmu-cli"
+version.workspace = true
+edition.workspace = true
+description = "Téléphone simulé du jalon 1 : identité test, signature P-256, appels au service"
+
+[[bin]]
+name = "lmu-cli"
+path = "src/main.rs"
+
+[dependencies]
+lmu-protocol.workspace = true
+p256 = { version = "0.13.2", features = ["ecdsa"] }
+clap = { version = "4", features = ["derive", "env"] }
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+rcgen = "0.14"
+if-addrs = "0.16"
+sha2 = "0.10"
+url = "2"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
