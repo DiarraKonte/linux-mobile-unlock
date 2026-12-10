@@ -4,11 +4,17 @@
 # Remplacer LMU_BIND par l'adresse LAN exacte du PC.
 # Derrière NAT (VM), annoncer l'adresse LAN de l'hôte avec
 # LMU_ADVERTISE_HOST et garder LMU_BIND sur l'adresse de la VM.
-# Adapter ExecStart au chemin réel du binaire.
+# Adapter ExecStart et les chemins Documentation au chemin réel du dépôt.
+#
+# Le service lit /proc/<pid>/{stat,exe} et
+# /proc/sys/kernel/random/boot_id, et compare SO_PEERCRED aux UID réels.
+# Ne pas ajouter ProtectProc=invisible, ProcSubset=pid ou PrivateUsers=yes :
+# ces options casseraient la vérification du pair ou la lecture de boot_id.
 
 [Unit]
-Description=Linux Mobile Unlock — service local (jalon 3)
+Description=Linux Mobile Unlock — service local (jalon 4)
 Documentation=file://%h/linux-mobile-unlock/docs/004-jalon-3-qr-hyprlock.md
+Documentation=file://%h/linux-mobile-unlock/docs/005-modele-de-menaces.md
 After=network-online.target
 Wants=network-online.target
 
@@ -18,7 +24,10 @@ ExecStart=%h/.local/bin/lmu-service
 Environment=LMU_LAN=1
 Environment=LMU_BIND=192.168.1.20:7878
 # Environment=LMU_ADVERTISE_HOST=192.168.1.20
-Environment=LMU_STATE_DIR=%h/.local/state/linux-mobile-unlock
+# %S = $XDG_STATE_HOME (ou ~/.local/state) et %t = $XDG_RUNTIME_DIR.
+# StateDirectory/RuntimeDirectory créent les répertoires avant
+# ProtectSystem=strict et ProtectHome=read-only.
+Environment=LMU_STATE_DIR=%S/linux-mobile-unlock
 Environment=LMU_RUNTIME_DIR=%t/linux-mobile-unlock
 Environment=LMU_HOST_NAME=%H
 Environment=RUST_LOG=info
@@ -27,11 +36,29 @@ RestartSec=2s
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+StateDirectory=linux-mobile-unlock
+StateDirectoryMode=0700
 RuntimeDirectory=linux-mobile-unlock
 RuntimeDirectoryMode=0700
-ReadWritePaths=%h/.local/state/linux-mobile-unlock
+ReadWritePaths=%S/linux-mobile-unlock
 ReadWritePaths=%t/linux-mobile-unlock
 StandardOutput=journal
 StandardError=journal
