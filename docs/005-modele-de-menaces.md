@@ -401,7 +401,7 @@ Le fichier applique notamment : `NoNewPrivileges=yes`, `PrivateTmp=yes`, `Privat
 ### 11.2 Tests à ajouter ou à rejouer
 
 1. **Systemd** : `systemd-analyze verify packaging/systemd/lmu-service.service` ; démarrage transitoire avec `StateDirectory`/`RuntimeDirectory`, `ProtectSystem=strict`, `ProtectHome=read-only`, `ProtectKernelTunables=yes`, `PrivateDevices=yes`, `ProtectProc` par défaut, en vérifiant que `/proc/sys/kernel/random/boot_id` est lisible et que les sockets sont créés.
-2. **PAM/Yama** : sur une machine à `ptrace_scope=1`, vérifier que le module réel peut enregistrer/consommer et que le service journalise le repli ; vérifier qu'un `exe` lisible différent est refusé même avec `comm=hyprlock`.
+2. **PAM/Yama** : sur une machine à `ptrace_scope=1`, vérifier que le module réel peut enregistrer/consommer et que le repli `comm` est accepté ; vérifier qu'un `exe` lisible différent est refusé même avec `comm=hyprlock`. Ne pas exiger de ligne « repli sur comm » au niveau `INFO` : `debug!` y est filtré par `with_max_level(INFO)` (voir §6.3) ; pour la voir, il faut changer le filtre ou passer le message en `warn!`.
 3. **iOS biométries** : le plan manuel de §7.2 sur un iPhone réel, avec compilation macOS/CI.
 4. **Rotation TLS** : régénérer le certificat, vérifier l'échec de l'ancienne empreinte, le dialogue de conflit, le ré-appairage et l'absence de substitution automatique.
 5. **Perte de téléphone** : révoquer, vérifier le refus de `request`, de `verify` et le statut `revoked` d'un grant en cours ; vérifier qu'un QR avec la clé révoquée est refusé.
