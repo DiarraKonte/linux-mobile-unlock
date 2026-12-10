@@ -244,7 +244,7 @@ Le risque réel est donc un **déni de service / une ambiguïté d'instance**, p
 ### 6.3 Pistes de durcissement
 
 1. **Garder `exe` prioritaire** et ne jamais accepter `comm` quand `exe` est lisible mais différent. C'est déjà le cas, et un test le couvre.
-2. **Rendre le repli visible** : aujourd'hui il n'est journalisé qu'en `debug!`. Un `warn!` unique par instance, ou un champ `exe_readable` dans `ProcessInfo`, rendrait le fonctionnement sous Yama observable sans bruit par appel.
+2. **Rendre le repli visible** : le code courant le journalise en `debug!` (`crates/service/src/process.rs:61`, commit `02e6c36`). La VM de validation a toutefois affiché un `WARN` avec le même texte : son binaire `/usr/local/bin/lmu-service` (9 décembre 2026, 20:59 UTC) est antérieur à ce commit et n'a pas été reconstruit. Il faut reconstruire le binaire depuis le commit testé et rejouer pour connaître le niveau réel. Ensuite, décider si le repli doit rester en `debug!` ou devenir un `warn!` unique par instance ; un champ `exe_readable` rendrait le fonctionnement observable sans bruit par appel.
 3. **Ajouter une vérification complémentaire non bloquante** : `/proc/<pid>/cmdline`, `loginuid`, cgroup de session ou unité systemd. Aucune n'est une preuve forte contre un même UID, mais elles augmentent le coût d'une usurpation et peuvent être journalisées.
 4. **LSM `SO_PEERSEC`** : sous SELinux/AppArmor, exiger un label dédié pour `hyprlock` et son module. C'est la piste la plus solide, mais elle dépend d'une politique de distribution absente par défaut sur Arch.
 5. **Scope systemd dédié** : lancer Hyprlock dans un scope/cgroup connu et vérifier le cgroup du pair. Un processus du même UID peut parfois rejoindre le cgroup ; ce n'est pas une frontière absolue.
