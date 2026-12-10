@@ -660,6 +660,8 @@ Le réseau QEMU est en mode utilisateur : l'hôte expose `192.168.1.17:7878` ver
 
 ### 11.2 Commandes reproductibles
 
+Les fichiers de `artifacts/vm/` cités ci-dessous sont versionnés : ils ne contiennent aucun secret et rendent ces étapes reproductibles. Les binaires IPA de `artifacts/*-ipa/` restent ignorés par Git.
+
 Lancer la VM :
 
 ```bash

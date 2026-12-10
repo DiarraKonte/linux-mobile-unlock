@@ -133,6 +133,43 @@ void main() {
     expect(remaining.single.name, 'Portable');
   });
 
+  test('keeps the old pin when a PC presents another TLS fingerprint',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = PairedPcStore();
+    const oldEntry = PairedPc(
+      name: 'Bureau',
+      host: '192.168.1.10',
+      port: 7878,
+      hostId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      fingerprint:
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      pairedAt: 100,
+    );
+    const changedCertificate = PairedPc(
+      name: 'Bureau',
+      host: '192.168.1.10',
+      port: 7878,
+      hostId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      fingerprint:
+          'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+      pairedAt: 200,
+    );
+    await store.add(oldEntry);
+    final entries = await store.add(changedCertificate);
+    expect(entries.length, 2);
+    expect(
+      entries.where((pc) => pc.fingerprint == oldEntry.fingerprint).length,
+      1,
+    );
+    expect(
+      entries
+          .where((pc) => pc.fingerprint == changedCertificate.fingerprint)
+          .length,
+      1,
+    );
+  });
+
   test('ignores a corrupt stored PC and keeps valid entries', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'paired_pcs_v1': jsonEncode(<Object>[
