@@ -66,7 +66,7 @@ Ces choix restent à confirmer par des essais ciblés. En particulier, le chemin
 
 ## Prochaines étapes
 
-1. Recompiler l'application iOS et rejouer le parcours QR sur l'iPhone 15 après la révocation du téléphone de test.
+1. Recompiler l'application iOS. Pour réutiliser l'iPhone 15 après la révocation du téléphone de test, recréer son identité dans l'application, puis rejouer le parcours QR.
 2. Rejouer le rejeu de la même preuve depuis l'iPhone, ou ajouter un test d'intégration qui capture et rejoue une preuve signée.
 3. Figer le modèle de menaces et couvrir les cas matériels restants (rotation de clé, changement de biométries, empreinte TLS erronée).
 
