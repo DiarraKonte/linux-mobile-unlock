@@ -130,7 +130,7 @@ Le QR contient le secret. Ne pas copier la sortie du terminal dans un journal, u
 7. La confirmation locale est liée au `device_id` et à l'empreinte exacte de la proposition. Une autre clé, même avec le même nom, est refusée.
 8. Le service enregistre la clé publique avec l'utilisateur local qui a lancé la commande admin. L'application voit `confirmed` et mémorise le PC.
 
-Une proposition concurrente ne peut pas remplacer la première : la session passe de `waiting` à `pending_confirmation`, puis `confirmed` ou `refused`. Une session expirée ou déjà utilisée est refusée. Un appareil révoqué n'est jamais réactivé par une nouvelle association.
+Une proposition concurrente ne peut pas remplacer la première : la session passe de `waiting` à `pending_confirmation`, puis `confirmed` ou `refused`. Une session expirée ou déjà utilisée est refusée. Une clé révoquée est refusée par une nouvelle association QR (`revoked_device`) ; pour ré-associer le téléphone, recréer son identité dans l'application avant de scanner un nouveau QR.
 
 ### 3.4 Application iPhone
 
@@ -633,7 +633,7 @@ apps/mobile/test/unlock_test.dart     tests du transcript v2
 
 Le jalon 3 a été validé dans une VM Arch Linux isolée le 9 décembre 2026. Le parcours QR → Face ID → preuve → grant → PAM → Hyprlock a déverrouillé une session réelle. Le mot de passe de secours, l'annulation Face ID, le grant expiré, la nouvelle approbation après expiration et la révocation du téléphone ont été testés. Les résultats et les limites sont en section 11.
 
-La compilation iOS n'a pas été relancée. Le rejeu de la même preuve depuis l'iPhone n'a pas été exécuté ; la consommation unique est observée par l'état `grant_consumed` et couverte par les tests. Le téléphone de test est laissé révoqué ; une nouvelle association QR est nécessaire pour le réutiliser.
+La compilation iOS n'a pas été relancée. Le rejeu de la même preuve depuis l'iPhone n'a pas été exécuté ; la consommation unique est observée par l'état `grant_consumed` et couverte par les tests. Le téléphone de test est laissé révoqué ; pour le réutiliser, il faut recréer l'identité de l'iPhone avant de scanner un nouveau QR.
 
 ## 11. Validation réelle dans la VM — 9 décembre 2026
 
@@ -812,7 +812,7 @@ qemu-img snapshot -a before-pam ~/VMs/lmu-jalon3/lmu-jalon3.qcow2
 
 Le retour arrière a été testé : le service, TLS et Hyprland reviennent, et `/etc/pam.d/hyprlock-audit` est absent.
 
-Pour réutiliser le téléphone révoqué, refaire une association QR avec `lmu-cli pair` et confirmer localement. Un appareil révoqué n'est jamais réactivé par une simple nouvelle proposition.
+Pour réutiliser le téléphone révoqué, recréer d'abord l'identité de l'iPhone dans l'application (« Supprimer et recréer l'identité »), puis refaire une association QR avec `lmu-cli pair` et confirmer localement. Une clé révoquée est refusée par le QR (`revoked_device`) ; elle n'est jamais réactivée par une simple nouvelle proposition.
 
 ### 11.6 Limites restantes
 
