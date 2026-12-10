@@ -22,6 +22,7 @@ class DeviceInfo {
     required this.enrolledAt,
     this.label,
     this.revokedAt,
+    this.user,
   });
 
   final String deviceId;
@@ -30,13 +31,26 @@ class DeviceInfo {
   final int enrolledAt;
   final String? label;
   final int? revokedAt;
+  final String? user;
 
   bool get revoked => revokedAt != null;
+  bool get hasUser => user != null && user!.trim().isNotEmpty;
+  bool get canRequestUnlock => !revoked && hasUser;
 
   String get displayName {
     final value = label?.trim();
     return (value == null || value.isEmpty) ? 'Téléphone associé' : value;
   }
+
+  DeviceInfo withUser(String? value) => DeviceInfo(
+    deviceId: deviceId,
+    publicKey: publicKey,
+    fingerprint: fingerprint,
+    enrolledAt: enrolledAt,
+    label: label,
+    revokedAt: revokedAt,
+    user: value,
+  );
 
   factory DeviceInfo.fromJson(Map<String, dynamic> json) {
     String text(String key) {
@@ -57,6 +71,7 @@ class DeviceInfo {
     }
 
     final revoked = json['revoked_at'];
+    final user = json['user'];
     return DeviceInfo(
       deviceId: text('device_id'),
       publicKey: text('public_key'),
@@ -64,6 +79,7 @@ class DeviceInfo {
       fingerprint: text('fingerprint'),
       enrolledAt: integer('enrolled_at'),
       revokedAt: revoked is num ? revoked.toInt() : null,
+      user: user is String && user.trim().isNotEmpty ? user.trim() : null,
     );
   }
 }
@@ -349,6 +365,7 @@ class AppController extends ChangeNotifier {
 
   bool loading = true;
   bool serviceUp = false;
+  bool pamConfigured = false;
   String? error;
   List<DeviceInfo> devices = const <DeviceInfo>[];
   String? hostId;
@@ -357,18 +374,27 @@ class AppController extends ChangeNotifier {
   int _refreshGeneration = 0;
   bool _disposed = false;
 
-  int get activeCount => devices.where((device) => !device.revoked).length;
+  int get linkedCount =>
+      devices.where((device) => device.canRequestUnlock).length;
+  int get unlinkedCount =>
+      devices.where((device) => !device.revoked && !device.hasUser).length;
   int get revokedCount => devices.where((device) => device.revoked).length;
 
   Future<void> refresh() async {
     final generation = ++_refreshGeneration;
     loading = true;
     error = null;
+    pamConfigured = _detectPam();
     _notify();
     try {
       final loaded = await admin.listDevices();
+      final users = _loadDeviceUsers();
       if (generation != _refreshGeneration || _disposed) return;
-      devices = loaded;
+      devices = loaded
+          .map(
+            (device) => device.withUser(device.user ?? users[device.deviceId]),
+          )
+          .toList(growable: false);
       serviceUp = true;
       hostId = _readHostId();
     } on AdminException catch (exception) {
@@ -400,6 +426,67 @@ class AppController extends ChangeNotifier {
     } on FileSystemException {
       return null;
     }
+  }
+
+  Map<String, String?> _loadDeviceUsers() {
+    try {
+      final file = File('$stateDir/devices.json');
+      if (!file.existsSync()) return const <String, String?>{};
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) {
+        return const <String, String?>{};
+      }
+      final rawDevices = decoded['devices'];
+      if (rawDevices is! Map<String, dynamic>) {
+        return const <String, String?>{};
+      }
+      final users = <String, String?>{};
+      rawDevices.forEach((deviceId, value) {
+        if (value is Map<String, dynamic>) {
+          final user = value['user'];
+          users[deviceId] = user is String && user.trim().isNotEmpty
+              ? user.trim()
+              : null;
+        }
+      });
+      return users;
+    } on FileSystemException {
+      return const <String, String?>{};
+    } on FormatException {
+      return const <String, String?>{};
+    }
+  }
+
+  bool _detectPam() {
+    const moduleDirectories = <String>[
+      '/usr/lib/security',
+      '/usr/lib64/security',
+      '/lib/security',
+      '/lib64/security',
+      '/usr/local/lib/security',
+    ];
+    final moduleInstalled = moduleDirectories.any(
+      (directory) => File('$directory/pam_mobileunlock.so').existsSync(),
+    );
+    if (!moduleInstalled) return false;
+
+    final pamDirectory = Directory('/etc/pam.d');
+    if (!pamDirectory.existsSync()) return false;
+    try {
+      for (final entity in pamDirectory.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          if (entity.readAsStringSync().contains('pam_mobileunlock.so')) {
+            return true;
+          }
+        } on FileSystemException {
+          continue;
+        }
+      }
+    } on FileSystemException {
+      return false;
+    }
+    return false;
   }
 
   void _notify() {

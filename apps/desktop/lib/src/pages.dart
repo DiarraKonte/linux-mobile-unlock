@@ -25,7 +25,7 @@ class OverviewPage extends StatelessWidget {
       children: [
         PageHeader(
           title: 'Vue d’ensemble',
-          subtitle: 'Votre PC et les téléphones autorisés à le déverrouiller.',
+          subtitle: 'Votre PC et les téléphones associés.',
           actions: [
             OutlinedButton.icon(
               onPressed: controller.loading ? null : controller.refresh,
@@ -45,13 +45,27 @@ class OverviewPage extends StatelessWidget {
           _ServiceDownCard(controller: controller),
           const SizedBox(height: 20),
         ],
+        if (!controller.loading && !controller.pamConfigured) ...[
+          const _PamWarningCard(),
+          const SizedBox(height: 20),
+        ],
         if (controller.serviceUp) ...[
           _HeroCard(controller: controller),
           const SizedBox(height: 20),
         ],
         _StatsRow(controller: controller),
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            'Dernière actualisation : ${formatTime(controller.refreshedAt)}',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
         const SizedBox(height: 20),
-        const SectionCard(
+        SectionCard(
           title: 'Comment ça marche',
           subtitle: 'Trois étapes, sans compte ni serveur distant.',
           child: Column(
@@ -66,15 +80,17 @@ class OverviewPage extends StatelessWidget {
               StepItem(
                 number: 2,
                 title: 'Verrouillez la session',
-                text:
-                    'Hyprlock demande le mot de passe. Votre téléphone est la seconde option.',
+                text: controller.pamConfigured
+                    ? 'Hyprlock demande le mot de passe. Votre téléphone est la seconde option.'
+                    : 'Quand Hyprlock/PAM sera configuré, le téléphone sera la seconde option après le mot de passe.',
               ),
               SizedBox(height: 18),
               StepItem(
                 number: 3,
                 title: 'Déverrouillez avec Face ID',
-                text:
-                    'Le téléphone signe un challenge temporaire. Le PC vérifie la preuve et ouvre la session.',
+                text: controller.pamConfigured
+                    ? 'Le téléphone signe un challenge temporaire. Le PC vérifie la preuve et ouvre la session.'
+                    : 'Après configuration de Hyprlock/PAM, le téléphone signe un challenge temporaire et le PC ouvre la session.',
               ),
             ],
           ),
@@ -182,6 +198,70 @@ class _ServiceDownCard extends StatelessWidget {
   }
 }
 
+class _PamWarningCard extends StatelessWidget {
+  const _PamWarningCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      color: const Color(0xfffff8ec),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: const Color(0xffffb74d).withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(
+                Icons.admin_panel_settings_outlined,
+                color: Color(0xff9a5b00),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Hyprlock/PAM n’est pas encore configuré sur ce PC',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Le service et l’association fonctionnent, mais le déverrouillage '
+                    'de la session n’est pas actif. Le mot de passe Linux reste la seule option.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Le module PAM et la configuration Hyprlock demandent les droits root.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: const Color(0xff9a5b00),
+                      height: 1.4,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _HeroCard extends StatelessWidget {
   const _HeroCard({required this.controller});
 
@@ -236,9 +316,11 @@ class _HeroCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
-                'Ce PC attend une preuve signée par un téléphone associé.',
-                style: TextStyle(
+              Text(
+                controller.pamConfigured
+                    ? 'Ce PC attend une preuve signée par un téléphone associé.'
+                    : 'Service et association actifs. Le déverrouillage PAM n’est pas configuré.',
+                style: const TextStyle(
                   color: Colors.white70,
                   fontSize: 14,
                   height: 1.4,
@@ -351,10 +433,22 @@ class _StatsRow extends StatelessWidget {
               width: width,
               child: _StatCard(
                 icon: Icons.verified_user_outlined,
-                label: 'Téléphones actifs',
-                value: '${controller.activeCount}',
-                hint: 'Autorisés à demander un déverrouillage',
+                label: 'Téléphones liés',
+                value: '${controller.linkedCount}',
+                hint: controller.pamConfigured
+                    ? 'Peuvent demander un déverrouillage'
+                    : 'Liés à un utilisateur local',
                 color: kAccent,
+              ),
+            ),
+            SizedBox(
+              width: width,
+              child: _StatCard(
+                icon: Icons.person_off_outlined,
+                label: 'Sans utilisateur',
+                value: '${controller.unlinkedCount}',
+                hint: 'Ne peuvent pas demander de déverrouillage',
+                color: const Color(0xff9a5b00),
               ),
             ),
             SizedBox(
@@ -365,17 +459,6 @@ class _StatsRow extends StatelessWidget {
                 value: '${controller.revokedCount}',
                 hint: 'Refusés à la vérification',
                 color: const Color(0xffb3261e),
-              ),
-            ),
-            SizedBox(
-              width: width,
-              child: _StatCard(
-                icon: Icons.schedule,
-                label: 'Dernière actualisation',
-                value: formatTime(controller.refreshedAt),
-                hint: 'Heure locale',
-                color: const Color(0xff3b5b7a),
-                compact: true,
               ),
             ),
           ],
@@ -392,7 +475,6 @@ class _StatCard extends StatelessWidget {
     required this.value,
     required this.hint,
     required this.color,
-    this.compact = false,
   });
 
   final IconData icon;
@@ -400,7 +482,6 @@ class _StatCard extends StatelessWidget {
   final String value;
   final String hint;
   final Color color;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -435,14 +516,10 @@ class _StatCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     value,
-                    style: compact
-                        ? theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          )
-                        : theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.5,
-                          ),
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.5,
+                    ),
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -1018,7 +1095,9 @@ class _PairingPageState extends State<PairingPage> {
       children: [
         PageHeader(
           title: 'Téléphone associé',
-          subtitle: 'L’appareil peut maintenant demander un déverrouillage.',
+          subtitle: widget.controller.pamConfigured
+              ? 'L’appareil peut maintenant demander un déverrouillage.'
+              : 'L’appareil est associé. Le déverrouillage sera actif après configuration de Hyprlock/PAM.',
           actions: [
             OutlinedButton.icon(
               onPressed: widget.onDevices,
@@ -1249,8 +1328,11 @@ class DevicesPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final active = controller.devices
-        .where((device) => !device.revoked)
+    final linked = controller.devices
+        .where((device) => device.canRequestUnlock)
+        .toList(growable: false);
+    final unlinked = controller.devices
+        .where((device) => !device.revoked && !device.hasUser)
         .toList(growable: false);
     final revoked = controller.devices
         .where((device) => device.revoked)
@@ -1265,7 +1347,7 @@ class DevicesPage extends StatelessWidget {
       children: [
         PageHeader(
           title: 'Appareils',
-          subtitle: 'Les téléphones qui peuvent demander un déverrouillage.',
+          subtitle: 'Les téléphones associés à ce PC et leur état.',
           actions: [
             OutlinedButton.icon(
               onPressed: controller.loading ? null : controller.refresh,
@@ -1289,6 +1371,10 @@ class DevicesPage extends StatelessWidget {
           ),
           const SizedBox(height: 20),
         ],
+        if (!controller.loading && !controller.pamConfigured) ...[
+          const _PamWarningCard(),
+          const SizedBox(height: 20),
+        ],
         if (controller.devices.isEmpty &&
             !controller.loading &&
             controller.serviceUp)
@@ -1304,10 +1390,33 @@ class DevicesPage extends StatelessWidget {
               label: const Text('Associer un téléphone'),
             ),
           ),
-        if (active.isNotEmpty) ...[
-          Text('ACTIFS', style: sectionStyle),
+        if (linked.isNotEmpty) ...[
+          Text('LIÉS À UN UTILISATEUR', style: sectionStyle),
           const SizedBox(height: 10),
-          ...active.map(
+          ...linked.map(
+            (device) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _DeviceCard(
+                device: device,
+                onRevoke: () => _revoke(context, device),
+              ),
+            ),
+          ),
+        ],
+        if (unlinked.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Text('SANS UTILISATEUR LOCAL', style: sectionStyle),
+          const SizedBox(height: 6),
+          Text(
+            'Ces téléphones ne peuvent pas demander de déverrouillage. '
+            'Révoquez-les s’ils ne sont plus utilisés.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ...unlinked.map(
             (device) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: _DeviceCard(
@@ -1385,7 +1494,24 @@ class _DeviceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final active = !device.revoked;
+    final revoked = device.revoked;
+    final linked = !revoked && device.hasUser;
+    final unlinked = !revoked && !device.hasUser;
+    final statusColor = revoked
+        ? theme.colorScheme.error
+        : linked
+        ? kAccent
+        : const Color(0xff9a5b00);
+    final statusIcon = revoked
+        ? Icons.block
+        : linked
+        ? Icons.check_circle
+        : Icons.person_off_outlined;
+    final iconColor = revoked
+        ? theme.colorScheme.outline
+        : linked
+        ? theme.colorScheme.primary
+        : const Color(0xff9a5b00);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -1396,19 +1522,10 @@ class _DeviceCard extends StatelessWidget {
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color:
-                    (active
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.outline)
-                        .withValues(alpha: 0.1),
+                color: iconColor.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Icon(
-                Icons.smartphone,
-                color: active
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.outline,
-              ),
+              child: Icon(Icons.smartphone, color: iconColor),
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -1427,9 +1544,13 @@ class _DeviceCard extends StatelessWidget {
                         ),
                       ),
                       StatusPill(
-                        label: active ? 'Actif' : 'Révoqué',
-                        color: active ? kAccent : theme.colorScheme.error,
-                        icon: active ? Icons.check_circle : Icons.block,
+                        label: revoked
+                            ? 'Révoqué'
+                            : linked
+                            ? 'Lié'
+                            : 'Non lié',
+                        color: statusColor,
+                        icon: statusIcon,
                       ),
                     ],
                   ),
@@ -1455,6 +1576,10 @@ class _DeviceCard extends StatelessWidget {
                         label: 'Associé le',
                         value: formatDate(device.enrolledAt),
                       ),
+                      _Meta(
+                        label: 'Utilisateur',
+                        value: device.user ?? 'Aucun',
+                      ),
                       if (device.revokedAt != null)
                         _Meta(
                           label: 'Révoqué le',
@@ -1462,10 +1587,21 @@ class _DeviceCard extends StatelessWidget {
                         ),
                     ],
                   ),
+                  if (unlinked) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Aucun utilisateur local lié : ce téléphone ne peut pas '
+                      'demander de déverrouillage.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: const Color(0xff9a5b00),
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-            if (active && onRevoke != null) ...[
+            if (!revoked && onRevoke != null) ...[
               const SizedBox(width: 16),
               OutlinedButton.icon(
                 onPressed: onRevoke,
