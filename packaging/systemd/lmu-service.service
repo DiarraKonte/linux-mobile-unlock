@@ -2,6 +2,8 @@
 #
 # Ne pas installer sur la machine principale sans procédure de retour.
 # Remplacer LMU_BIND par l'adresse LAN exacte du PC.
+# Derrière NAT (VM), annoncer l'adresse LAN de l'hôte avec
+# LMU_ADVERTISE_HOST et garder LMU_BIND sur l'adresse de la VM.
 # Adapter ExecStart au chemin réel du binaire.
 
 [Unit]
@@ -15,6 +17,7 @@ Type=simple
 ExecStart=%h/.local/bin/lmu-service
 Environment=LMU_LAN=1
 Environment=LMU_BIND=192.168.1.20:7878
+# Environment=LMU_ADVERTISE_HOST=192.168.1.20
 Environment=LMU_STATE_DIR=%h/.local/state/linux-mobile-unlock
 Environment=LMU_RUNTIME_DIR=%t/linux-mobile-unlock
 Environment=LMU_HOST_NAME=%H
@@ -26,7 +29,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
+RuntimeDirectory=linux-mobile-unlock
+RuntimeDirectoryMode=0700
 ReadWritePaths=%h/.local/state/linux-mobile-unlock
+ReadWritePaths=%t/linux-mobile-unlock
 StandardOutput=journal
 StandardError=journal
 

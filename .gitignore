@@ -9,3 +9,12 @@ clients/
 # Challenge JSON généré par la démonstration.
 challenge.json
 *.challenge.json
+
+# Binaires iOS produits par le workflow : jamais versionnés.
+artifacts/*-ipa/
+*.ipa
+*.ipa.sha256
+
+# Scripts et configurations de la validation VM, cités par docs/004 :
+# versionnés volontairement, ils ne contiennent aucun secret.
+!artifacts/vm/

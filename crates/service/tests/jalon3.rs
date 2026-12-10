@@ -1,6 +1,10 @@
 use std::{
     fs,
-    path::PathBuf,
+    io::{BufRead, BufReader, Write},
+    net::IpAddr,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::Arc,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,6 +29,7 @@ use tower::ServiceExt;
 struct Harness {
     _directory: TempDir,
     state_dir: PathBuf,
+    pam_socket: PathBuf,
     state: Arc<AppState>,
     app: Router,
     signing_key: SigningKey,
@@ -38,6 +43,45 @@ struct Harness {
 
 impl Harness {
     fn new(pairing_ttl: Duration, grant_ttl: Duration) -> Self {
+        Self::new_with_advertise(pairing_ttl, grant_ttl, None)
+    }
+
+    fn new_with_advertise(
+        pairing_ttl: Duration,
+        grant_ttl: Duration,
+        advertise_host: Option<IpAddr>,
+    ) -> Self {
+        Self::build(
+            pairing_ttl,
+            grant_ttl,
+            advertise_host,
+            "testuser".to_owned(),
+            true,
+        )
+    }
+
+    /// Harnais sans instance préenregistrée : un faux processus `hyprlock`
+    /// s'enregistre lui-même par le socket PAM.
+    fn new_for_pam_socket_peer() -> Self {
+        let uid = unsafe { libc::geteuid() };
+        let user = lmu_service::process::username_for_uid(uid)
+            .expect("l'utilisateur courant doit exister dans /etc/passwd");
+        Self::build(
+            Duration::from_secs(120),
+            Duration::from_secs(30),
+            None,
+            user,
+            false,
+        )
+    }
+
+    fn build(
+        pairing_ttl: Duration,
+        grant_ttl: Duration,
+        advertise_host: Option<IpAddr>,
+        user: String,
+        register_lock: bool,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let state_dir = directory.path().join("state");
         let tls_dir = state_dir.join("tls");
@@ -63,8 +107,10 @@ impl Harness {
             max_pending_challenges: 16,
             max_pending_per_device: 4,
             max_pairing_sessions: 4,
+            advertise_host,
             host_name: "test-pc".to_owned(),
         };
+        let pam_socket = config.pam_socket_path();
         let state = Arc::new(AppState::load(&config).unwrap());
         let signing_key = lmu_protocol::generate_signing_key();
         let public = VerifyingKey::from(&signing_key);
@@ -72,27 +118,33 @@ impl Harness {
             .enroll_for_user(
                 &verifying_key_to_b64(&public),
                 Some("iPhone test".to_owned()),
-                "testuser".to_owned(),
+                user.clone(),
             )
             .unwrap();
-        let pid = std::process::id();
-        let info = lmu_service::process::process_info(pid).unwrap();
-        let lock = state
-            .register_lock("testuser".to_owned(), info.uid, pid, info.starttime)
-            .unwrap();
+        let (lock_id, pid, starttime, uid) = if register_lock {
+            let pid = std::process::id();
+            let info = lmu_service::process::process_info(pid).unwrap();
+            let lock = state
+                .register_lock(user.clone(), info.uid, pid, info.starttime)
+                .unwrap();
+            (lock.lock_id, pid, info.starttime, info.uid)
+        } else {
+            (String::new(), 0, 0, unsafe { libc::geteuid() })
+        };
         let app = api::router(Arc::clone(&state));
         Self {
             _directory: directory,
             state_dir,
+            pam_socket,
             state,
             app,
             signing_key,
             device_id: device.device_id,
-            user: "testuser".to_owned(),
-            lock_id: lock.lock_id,
+            user,
+            lock_id,
             pid,
-            starttime: info.starttime,
-            uid: info.uid,
+            starttime,
+            uid,
         }
     }
 
@@ -224,11 +276,17 @@ impl Harness {
 }
 
 async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let body = body.to_string();
+    post_raw(app, uri, &body).await
+}
+
+/// Envoie exactement les mêmes octets que la requête signée d'origine.
+async fn post_raw(app: &Router, uri: &str, body: &str) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("POST")
         .uri(uri)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
+        .body(Body::from(body.to_owned()))
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -805,6 +863,18 @@ async fn expired_pairing_and_grant_are_refused() {
 }
 
 #[test]
+fn pairing_advertises_the_configured_host() {
+    let harness = Harness::new_with_advertise(
+        Duration::from_secs(120),
+        Duration::from_secs(30),
+        Some("192.168.1.17".parse().unwrap()),
+    );
+    let start = harness.state.start_pairing().unwrap();
+    assert_eq!(start.host, "192.168.1.17");
+    assert_eq!(start.port, 7878);
+}
+
+#[test]
 fn config_paths_include_pam_socket() {
     let directory = tempfile::tempdir().unwrap();
     let config = Config {
@@ -821,10 +891,222 @@ fn config_paths_include_pam_socket() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
     assert_eq!(
         config.pam_socket_path(),
         directory.path().join("run/pam.sock")
     );
+}
+
+/// Faux pair PAM : le binaire de test est copié sous le nom `hyprlock`, puis
+/// exécuté en processus séparé. Le service lit le vrai PID et le vrai nom du
+/// pair via `SO_PEERCRED` et `/proc`, comme pour Hyprlock.
+struct PamSocketPeer {
+    _directory: TempDir,
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl PamSocketPeer {
+    fn spawn(socket: &Path, user: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("hyprlock");
+        fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        let mut child = Command::new(&binary)
+            .args([
+                "--exact",
+                "pam_socket_peer_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("LMU_TEST_PAM_SOCKET", socket)
+            .env("LMU_TEST_PAM_USER", user)
+            .env("LMU_TEST_PAM_OUT", directory.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("démarrage du faux pair PAM");
+        let stdin = child.stdin.take().unwrap();
+        Self {
+            _directory: directory,
+            child,
+            stdin,
+        }
+    }
+
+    /// Attend un fichier de résultat écrit par le processus fils. Le harnais
+    /// de test capture stdout ; un fichier ne dépend pas de ce buffering.
+    fn wait_for_json(&self, name: &str) -> Value {
+        let path = self._directory.path().join(name);
+        for _ in 0..200 {
+            if let Ok(bytes) = fs::read(&path) {
+                if !bytes.is_empty() {
+                    return serde_json::from_slice(&bytes).unwrap();
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("le pair PAM n'a pas écrit {name}");
+    }
+
+    fn send_command(&mut self, command: &str) {
+        writeln!(self.stdin, "{command}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+}
+
+impl Drop for PamSocketPeer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replayed_signed_proof_is_refused_before_and_after_pam_consume() {
+    let harness = Harness::new_for_pam_socket_peer();
+    harness.pair().await;
+
+    let server = tokio::spawn(lmu_service::pam::serve(
+        Arc::clone(&harness.state),
+        harness.pam_socket.clone(),
+    ));
+    for _ in 0..100 {
+        if harness.pam_socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(harness.pam_socket.exists(), "socket PAM non créé");
+
+    let mut peer = PamSocketPeer::spawn(&harness.pam_socket, &harness.user);
+    let registered = peer.wait_for_json("registered");
+    let lock_id = registered["lock_id"]
+        .as_str()
+        .expect("lock_id PAM absent")
+        .to_owned();
+
+    let challenge = harness.unlock_request().await;
+    assert_eq!(challenge["protocol_version"], 2);
+    assert_eq!(challenge["lock_id"], lock_id);
+    let transcript = b64_decode(challenge["transcript_b64"].as_str().unwrap()).unwrap();
+    let parsed = UnlockTranscript::decode(&transcript).unwrap();
+    assert_eq!(parsed.device_id, harness.device_id);
+    assert_eq!(parsed.user, harness.user);
+    assert_eq!(parsed.lock_id, lock_id);
+
+    let signature = harness.sign_unlock(&challenge);
+    // La requête JSON signée est construite une seule fois et rejouée
+    // octet pour octet.
+    let signed_request = json!({
+        "challenge_id": challenge["challenge_id"],
+        "signature": signature,
+    })
+    .to_string();
+
+    let (status, body) = post_raw(&harness.app, "/v1/unlock/verify", &signed_request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["accepted"], true);
+    let unlock_id = body["unlock_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        harness.state.unlock_status(&unlock_id).unwrap().state,
+        "proof_accepted_waiting_pc"
+    );
+
+    // Rejeu avant la consommation PAM : refus, le grant d'origine reste intact.
+    let (status, body) = post_raw(&harness.app, "/v1/unlock/verify", &signed_request).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "unknown_unlock");
+    assert!(body.get("unlock_id").is_none());
+    assert_eq!(
+        harness.state.unlock_status(&unlock_id).unwrap().state,
+        "proof_accepted_waiting_pc"
+    );
+
+    peer.send_command("consume");
+    let consumed = peer.wait_for_json("consumed");
+    assert_eq!(consumed["ok"], true, "{consumed}");
+    assert_eq!(consumed["consumed"], true, "{consumed}");
+    assert_eq!(
+        harness.state.unlock_status(&unlock_id).unwrap().state,
+        "grant_consumed"
+    );
+
+    // Rejeu après la consommation PAM : refus strict, aucune réactivation.
+    let (status, body) = post_raw(&harness.app, "/v1/unlock/verify", &signed_request).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "unknown_unlock");
+    assert!(body.get("unlock_id").is_none());
+    assert_eq!(
+        harness.state.unlock_status(&unlock_id).unwrap().state,
+        "grant_consumed"
+    );
+
+    // Aucun nouveau grant n'existe : une seconde consommation PAM est refusée.
+    peer.send_command("consume");
+    let again = peer.wait_for_json("reconsumed");
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["error"], "grant_not_ready", "{again}");
+
+    server.abort();
+}
+
+/// Processus fils ignoré par défaut. Le parent le lance depuis la copie
+/// nommée `hyprlock` ; sans variable d'environnement, il ne fait rien.
+#[test]
+#[ignore]
+fn pam_socket_peer_child() {
+    let Ok(socket) = std::env::var("LMU_TEST_PAM_SOCKET") else {
+        return;
+    };
+    let user = std::env::var("LMU_TEST_PAM_USER").expect("LMU_TEST_PAM_USER manquant");
+    let output =
+        PathBuf::from(std::env::var("LMU_TEST_PAM_OUT").expect("LMU_TEST_PAM_OUT manquant"));
+    let write = |name: &str, value: &Value| {
+        fs::write(
+            output.join(name),
+            serde_json::to_vec(value).expect("sérialisation du résultat PAM"),
+        )
+        .expect("écriture du résultat PAM");
+    };
+
+    let registered = pam_request(
+        &socket,
+        json!({ "op": "register", "user": user, "service": "hyprlock-audit" }),
+    );
+    let lock_id = registered["lock_id"]
+        .as_str()
+        .expect("lock_id PAM absent")
+        .to_owned();
+    write("registered", &registered);
+
+    let mut command = String::new();
+    std::io::stdin().read_line(&mut command).unwrap();
+    let consumed = pam_request(&socket, json!({ "op": "consume", "lock_id": lock_id }));
+    write("consumed", &consumed);
+
+    command.clear();
+    std::io::stdin().read_line(&mut command).unwrap();
+    let again = pam_request(&socket, json!({ "op": "consume", "lock_id": lock_id }));
+    write("reconsumed", &again);
+}
+
+fn pam_request(socket: &str, request: Value) -> Value {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connexion PAM");
+    let mut payload = serde_json::to_vec(&request).unwrap();
+    payload.push(b'\n');
+    stream.write_all(&payload).unwrap();
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
 }

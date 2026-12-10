@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::Path,
     sync::Mutex,
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ pub struct AppState {
     challenges: Mutex<ChallengeStore>,
     challenge_ttl: Duration,
     bind: SocketAddr,
+    advertise_host: Option<IpAddr>,
     host_name: String,
     lan: bool,
     tls_fingerprint: Option<String>,
@@ -105,6 +106,7 @@ impl AppState {
             )),
             challenge_ttl: config.challenge_ttl,
             bind: config.bind,
+            advertise_host: config.advertise_host,
             host_name: config.host_name.clone(),
             lan: config.lan,
             tls_fingerprint,
@@ -210,7 +212,7 @@ impl AppState {
         Ok(PairingStartInfo {
             pairing_id: b64_encode(&pairing_id),
             secret: b64_encode(&secret),
-            host: self.bind.ip().to_string(),
+            host: self.advertise_host.unwrap_or(self.bind.ip()).to_string(),
             port: self.bind.port(),
             host_name: self.host_name.clone(),
             host_id: self.host_id_hex(),

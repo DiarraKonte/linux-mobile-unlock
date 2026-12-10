@@ -47,6 +47,7 @@ impl Harness {
             max_pending_challenges: max_total,
             max_pending_per_device: max_per_device,
             max_pairing_sessions: 4,
+            advertise_host: None,
             host_name: "test-pc".to_owned(),
         };
         let state = Arc::new(AppState::load(&config).unwrap());
@@ -384,6 +385,7 @@ async fn local_admin_socket_enrolls_and_revokes() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
     let state = Arc::new(AppState::load(&config).unwrap());
@@ -499,6 +501,7 @@ fn non_loopback_bind_is_rejected() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
     assert!(config.validate().is_err());
@@ -533,6 +536,7 @@ fn lan_mode_requires_tls_and_a_specific_address() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
     assert!(config.validate().is_err(), "0.0.0.0 interdit en LAN");
@@ -551,6 +555,13 @@ fn lan_mode_requires_tls_and_a_specific_address() {
     );
     fs::set_permissions(&loopback.tls_key, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(loopback.validate().is_ok());
+
+    let mut bad_advertise = loopback.clone();
+    bad_advertise.advertise_host = Some("0.0.0.0".parse().unwrap());
+    assert!(
+        bad_advertise.validate().is_err(),
+        "adresse annoncée indéterminée"
+    );
 }
 
 #[tokio::test]
@@ -570,6 +581,7 @@ async fn registry_reloads_from_disk_with_the_same_identity() {
         max_pending_challenges: 8,
         max_pending_per_device: 4,
         max_pairing_sessions: 4,
+        advertise_host: None,
         host_name: "test-pc".to_owned(),
     };
 
